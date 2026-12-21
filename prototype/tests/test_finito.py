@@ -198,6 +198,13 @@ def request(root_port, path, extra="", method="GET", head_only=False):
     return send(root_port, raw, head_only=head_only)
 
 
+def metric_value(body, name):
+    for line in body.decode().splitlines():
+        if line.startswith(name + " "):
+            return int(line.split()[1])
+    raise AssertionError(f"missing metric {name}: {body!r}")
+
+
 CHECKS = 0
 
 
@@ -796,6 +803,66 @@ def run_tests(binary):
                 common_process.terminate()
                 common_process.communicate(timeout=5)
             print("PASS access and error logs")
+
+            metric_root = os.path.join(base, "metric_root")
+            os.makedirs(metric_root, exist_ok=True)
+            with open(os.path.join(metric_root, "index.html"), "wb") as handle:
+                handle.write(b"m\n")
+            metric_port = free_port()
+            metric_cfg = os.path.join(base, "metric.conf")
+            with open(metric_cfg, "w", encoding="utf-8") as handle:
+                handle.write(
+                    f'root = "{metric_root}"\n'
+                    f'bind = "127.0.0.1:{metric_port}"\n'
+                    'metrics_path = "/metrics"\n'
+                )
+            metric_process = start_server_args(
+                binary, ["--config", metric_cfg], ports=[metric_port]
+            )
+            try:
+                status, _, body = request(metric_port, "/index.html")
+                check(status == 200 and body == b"m\n", "metrics fixture request")
+                status, _, body = request(metric_port, "/missing")
+                check(status == 404, "metrics 404 fixture")
+                status, headers, body = request(metric_port, "/metrics")
+                check(
+                    status == 200 and "text/plain" in headers.get("content-type", ""),
+                    f"metrics endpoint content type status={status} "
+                    f"headers={headers!r}",
+                )
+                check(
+                    metric_value(body, "finito_requests_total") >= 2,
+                    "metrics requests_total",
+                )
+                check(
+                    metric_value(body, "finito_responses_4xx_total") >= 1,
+                    "metrics 4xx counter",
+                )
+                check(
+                    metric_value(body, "finito_responses_2xx_total") >= 1,
+                    "metrics 2xx counter",
+                )
+                check(
+                    metric_value(body, "finito_bytes_sent_total") >= 2,
+                    "metrics bytes counter",
+                )
+                check(
+                    metric_value(body, "finito_connections_accepted_total") >= 1,
+                    "metrics connections counter",
+                )
+                status, headers, body = send(
+                    metric_port,
+                    b"HEAD /metrics HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
+                    head_only=True,
+                )
+                check(
+                    status == 200 and "content-length" in headers,
+                    f"metrics HEAD status={status} headers={headers!r}",
+                )
+            finally:
+                metric_process.terminate()
+                metric_process.communicate(timeout=5)
+            print("PASS metrics endpoint")
 
             shutdown_port = free_port()
             shutdown_process = start_server(binary, root, shutdown_port)

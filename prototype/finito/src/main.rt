@@ -14,6 +14,7 @@
 #![dialect(Rust)]
 
 mod logging;
+mod metrics;
 
 use std::env;
 use std::fs::{metadata, read_to_string, symlink_metadata, File};
@@ -31,11 +32,12 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use logging::Logs;
+use metrics::Metrics;
 use finito_core::{
     content_type, etag_matches_bytes, find_head_end, normalize_url_path_limited,
     parse_accept_encoding, parse_cli, parse_config, parse_head_limited, parse_http_date,
-    parse_range, push_http_date, reason_phrase, resolve_settings, usage_text, version_text,
-    FileConfig, Method, ParseError, RangeResult, Request, Settings,
+    parse_range, push_http_date, reason_phrase, resolve_settings, target_path_eq, usage_text,
+    version_text, FileConfig, Method, ParseError, RangeResult, Request, Settings,
 };
 
 const VERSION: &str = "0.2.0";
@@ -149,6 +151,7 @@ struct RuntimeConfig {
 struct Shared {
     config: RwLock<RuntimeConfig>,
     logs: Mutex<Logs>,
+    metrics: Metrics,
     shutdown: AtomicBool,
     outstanding: AtomicUsize,
     started: Instant,
@@ -915,6 +918,47 @@ fn prepare_response(
     }
 }
 
+fn prepare_metrics_response(
+    shared: &Arc<Shared>,
+    config: &RuntimeConfig,
+    request: &Request,
+    keep: bool,
+    conn: &mut Conn,
+) -> Prepared {
+    let uptime = Instant::now().duration_since(shared.started).as_secs();
+    let text = shared.metrics.render_text(uptime);
+    let body_len = if request.method == Method::Head {
+        0
+    } else {
+        text.len() as u64
+    };
+    conn.out.clear();
+    conn.out_pos = 0;
+    conn.file = None;
+    conn.file_remaining = 0;
+    conn.out.extend_from_slice(b"HTTP/1.1 200 OK\r\n");
+    push_date_header(&mut conn.out, b"Date", now_unix());
+    push_server_header(&mut conn.out, config.server_header);
+    push_header(
+        &mut conn.out,
+        b"Content-Type",
+        b"text/plain; version=0.0.4; charset=utf-8",
+    );
+    push_length_header(&mut conn.out, text.len() as u64);
+    push_header(&mut conn.out, b"Cache-Control", b"no-store");
+    let connection_value: &[u8] = if keep { b"keep-alive" } else { b"close" };
+    push_header(&mut conn.out, b"Connection", connection_value);
+    conn.out.extend_from_slice(b"\r\n");
+    if request.method != Method::Head {
+        conn.out.extend_from_slice(text.as_bytes());
+    }
+    Prepared::Respond {
+        keep,
+        status: 200,
+        body_bytes: body_len,
+    }
+}
+
 fn method_name(method: Method) -> &'static str {
     match method {
         Method::Get => "GET",
@@ -997,6 +1041,7 @@ fn process_input(
         if too_large {
             build_empty_response(&mut conn.out, 431, b"", cfg.server_header);
             conn.out_pos = 0;
+            shared.metrics.record_response(431, 0);
             record_access(shared, conn, &*cfg, None, 431, 0);
             match begin_writing(epfd, slot, conn, false) {
                 Progress::Blocked => return true,
@@ -1042,6 +1087,7 @@ fn process_input(
                     build_empty_response(&mut conn.out, status, b"", cfg.server_header);
                 }
                 conn.out_pos = 0;
+                shared.metrics.record_response(status, 0);
                 record_access(shared, conn, &*cfg, None, status, 0);
                 match begin_writing(epfd, slot, conn, false) {
                     Progress::Blocked => return true,
@@ -1049,7 +1095,14 @@ fn process_input(
                 }
             }
             Ok(request) => {
-                let prepared = prepare_response(&*cfg, &request, force_close, conn, scratch);
+                let keep = request.keep_alive && !force_close;
+                let prepared = if cfg.metrics_path.len() > 0
+                    && target_path_eq(request.target.as_str(), cfg.metrics_path.as_str())
+                {
+                    prepare_metrics_response(shared, &*cfg, &request, keep, conn)
+                } else {
+                    prepare_response(&*cfg, &request, force_close, conn, scratch)
+                };
                 match prepared {
                     Prepared::Close => return false,
                     Prepared::Respond {
@@ -1057,6 +1110,7 @@ fn process_input(
                         status,
                         body_bytes,
                     } => {
+                        shared.metrics.record_response(status, body_bytes);
                         record_access(
                             shared,
                             conn,
@@ -1220,6 +1274,7 @@ fn add_connection(
     state.conns[slot] = Some(Conn::new(stream, remote, now));
     state.active += 1;
     shared.outstanding.fetch_add(1, Ordering::Relaxed);
+    shared.metrics.connection_accepted();
 }
 
 fn accept_connections(shared: &Arc<Shared>, state: &mut LoopState, listener_index: usize) {
@@ -1267,6 +1322,7 @@ fn close_slot(shared: &Arc<Shared>, state: &mut LoopState, slot: usize) {
                 state.active -= 1;
             }
             shared.outstanding.fetch_sub(1, Ordering::Relaxed);
+            shared.metrics.connection_closed();
         }
         None => {}
     }
@@ -1311,6 +1367,7 @@ fn handle_event(shared: &Arc<Shared>, state: &mut LoopState, flags: u32, token: 
             state.active -= 1;
         }
         shared.outstanding.fetch_sub(1, Ordering::Relaxed);
+        shared.metrics.connection_closed();
     }
 }
 
@@ -1540,6 +1597,7 @@ fn main() -> io::Result<()> {
     let shared = Arc::new(Shared {
         config: RwLock::new(runtime),
         logs: Mutex::new(logs),
+        metrics: Metrics::new(),
         shutdown: AtomicBool::new(false),
         outstanding: AtomicUsize::new(0),
         started: Instant::now(),
