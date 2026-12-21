@@ -864,6 +864,111 @@ def run_tests(binary):
                 metric_process.communicate(timeout=5)
             print("PASS metrics endpoint")
 
+            reload_root_a = os.path.join(base, "reload_a")
+            reload_root_b = os.path.join(base, "reload_b")
+            os.makedirs(reload_root_a, exist_ok=True)
+            os.makedirs(reload_root_b, exist_ok=True)
+            with open(os.path.join(reload_root_a, "index.html"), "wb") as handle:
+                handle.write(b"root-a\n")
+            with open(os.path.join(reload_root_b, "index.html"), "wb") as handle:
+                handle.write(b"root-b\n")
+            reload_port = free_port()
+            reload_cfg = os.path.join(base, "reload.conf")
+            reload_err = os.path.join(base, "reload-err.log")
+
+            def write_reload_cfg(root_path, bind_port, extra=""):
+                with open(reload_cfg, "w", encoding="utf-8") as handle:
+                    handle.write(
+                        f'root = "{root_path}"\n'
+                        f'bind = "127.0.0.1:{bind_port}"\n'
+                        f'error_log = "{reload_err}"\n'
+                        'metrics_path = "/metrics"\n' + extra
+                    )
+
+            write_reload_cfg(reload_root_a, reload_port)
+            reload_process = start_server_args(
+                binary, ["--config", reload_cfg], ports=[reload_port]
+            )
+            try:
+                status, _, body = request(reload_port, "/")
+                check(
+                    status == 200 and body == b"root-a\n",
+                    f"reload fixture root A status={status} body={body!r}",
+                )
+                write_reload_cfg(reload_root_b, reload_port)
+                reload_process.send_signal(signal.SIGHUP)
+                deadline = time.time() + 5.0
+                body = b""
+                while time.time() < deadline:
+                    try:
+                        status, _, body = request(reload_port, "/")
+                        if status == 200 and body == b"root-b\n":
+                            break
+                    except OSError:
+                        pass
+                    time.sleep(0.05)
+                check(body == b"root-b\n", f"SIGHUP reloads root: {body!r}")
+                time.sleep(0.1)
+                with open(reload_err, "r", encoding="utf-8") as handle:
+                    err_text = handle.read()
+                check("config reloaded" in err_text, f"reload log line: {err_text!r}")
+                status, _, body = request(reload_port, "/metrics")
+                check(
+                    metric_value(body, "finito_config_reloads_total") >= 1,
+                    "reload counter",
+                )
+                with open(reload_cfg, "w", encoding="utf-8") as handle:
+                    handle.write("unknown_key = 1\n")
+                reload_process.send_signal(signal.SIGHUP)
+                time.sleep(0.2)
+                status, _, body = request(reload_port, "/")
+                check(
+                    status == 200 and body == b"root-b\n",
+                    f"invalid reload keeps old config body={body!r}",
+                )
+                with open(reload_err, "r", encoding="utf-8") as handle:
+                    err_text = handle.read()
+                check(
+                    "config reload failed" in err_text,
+                    f"invalid reload logged: {err_text!r}",
+                )
+                new_bind = free_port()
+                write_reload_cfg(reload_root_a, new_bind)
+                reload_process.send_signal(signal.SIGHUP)
+                time.sleep(0.2)
+                status, _, body = request(reload_port, "/")
+                check(
+                    status == 200 and body == b"root-b\n",
+                    f"bind reload rejected body={body!r}",
+                )
+                with open(reload_err, "r", encoding="utf-8") as handle:
+                    err_text = handle.read()
+                check(
+                    "requires restart" in err_text,
+                    f"bind reload rejection logged: {err_text!r}",
+                )
+                write_reload_cfg(reload_root_b, reload_port)
+                reload_process.send_signal(signal.SIGHUP)
+                deadline = time.time() + 5.0
+                reloads = 0
+                while time.time() < deadline:
+                    status, _, body = request(reload_port, "/metrics")
+                    if status == 200:
+                        reloads = metric_value(body, "finito_config_reloads_total")
+                        if reloads >= 2:
+                            break
+                    time.sleep(0.05)
+                check(reloads >= 2, f"unchanged reload counter {reloads}")
+                status, _, body = request(reload_port, "/")
+                check(
+                    status == 200 and body == b"root-b\n",
+                    f"unchanged reload keeps serving body={body!r}",
+                )
+            finally:
+                reload_process.terminate()
+                reload_process.communicate(timeout=5)
+            print("PASS SIGHUP reload")
+
             shutdown_port = free_port()
             shutdown_process = start_server(binary, root, shutdown_port)
             try:

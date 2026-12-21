@@ -149,7 +149,7 @@ struct RuntimeConfig {
 }
 
 struct Shared {
-    config: RwLock<RuntimeConfig>,
+    config: RwLock<Arc<RuntimeConfig>>,
     logs: Mutex<Logs>,
     metrics: Metrics,
     shutdown: AtomicBool,
@@ -1020,6 +1020,15 @@ fn record_access(
     }
 }
 
+fn runtime_snapshot(shared: &Arc<Shared>) -> Option<Arc<RuntimeConfig>> {
+    let guard = match shared.config.read() {
+        Ok(value) => value,
+        Err(_) => return None,
+    };
+    let inner: &Arc<RuntimeConfig> = &*guard;
+    Some(inner.clone())
+}
+
 fn process_input(
     shared: &Arc<Shared>,
     epfd: u32,
@@ -1029,9 +1038,9 @@ fn process_input(
     eof: bool,
 ) -> bool {
     loop {
-        let cfg = match shared.config.read() {
-            Ok(value) => value,
-            Err(_) => return false,
+        let cfg = match runtime_snapshot(shared) {
+            Some(value) => value,
+            None => return false,
         };
         let head_end_opt = find_head_end(conn.input.as_slice());
         let too_large = match head_end_opt {
@@ -1236,13 +1245,11 @@ fn add_connection(
     if shared.shutdown.load(Ordering::Relaxed) {
         return;
     }
-    let max_conns = {
-        let cfg = match shared.config.read() {
-            Ok(value) => value,
-            Err(_) => return,
-        };
-        cfg.max_connections_per_loop
+    let cfg = match runtime_snapshot(shared) {
+        Some(value) => value,
+        None => return,
     };
+    let max_conns = cfg.max_connections_per_loop;
     let mut slot: usize = state.conns.len();
     match state.free_slots.pop() {
         Some(value) => {
@@ -1372,13 +1379,12 @@ fn handle_event(shared: &Arc<Shared>, state: &mut LoopState, flags: u32, token: 
 }
 
 fn sweep_timeouts(shared: &Arc<Shared>, state: &mut LoopState, now: Instant) {
-    let (read_ms, write_ms) = {
-        let cfg = match shared.config.read() {
-            Ok(value) => value,
-            Err(_) => return,
-        };
-        (cfg.read_timeout_ms, cfg.write_timeout_ms)
+    let cfg = match runtime_snapshot(shared) {
+        Some(value) => value,
+        None => return,
     };
+    let read_ms = cfg.read_timeout_ms;
+    let write_ms = cfg.write_timeout_ms;
     let mut slot = 0;
     while slot < state.conns.len() {
         let expired = match &state.conns[slot] {
@@ -1538,6 +1544,80 @@ fn log_message(shared: &Arc<Shared>, level: &str, message: &str) {
     }
 }
 
+fn runtime_from_settings(settings: &Settings) -> RuntimeConfig {
+    RuntimeConfig {
+        root: settings.root.clone(),
+        index_file: settings.index_file.clone(),
+        max_head_bytes: settings.max_head_bytes,
+        max_target_bytes: settings.max_target_bytes,
+        keepalive_requests: settings.keepalive_requests,
+        read_timeout_ms: settings.read_timeout_ms,
+        write_timeout_ms: settings.write_timeout_ms,
+        max_connections_per_loop: settings.max_connections_per_loop,
+        metrics_path: settings.metrics_path.clone(),
+        server_header: settings.server_header,
+        log_access: settings.access_log.len() > 0,
+    }
+}
+
+fn reload_server(shared: &Arc<Shared>, current: &mut Settings, raw_args: &[String]) -> bool {
+    let new_settings = match read_settings(raw_args) {
+        Ok(value) => value,
+        Err(message) => {
+            let text = format!("config reload failed: {}", message.as_str());
+            log_message(shared, "error", text.as_str());
+            return false;
+        }
+    };
+    if new_settings.binds != current.binds
+        || new_settings.loops != current.loops
+        || new_settings.max_connections_per_loop != current.max_connections_per_loop
+    {
+        log_message(
+            shared,
+            "error",
+            "config reload requires restart: bind/loops/max_connections_per_loop changed",
+        );
+        return false;
+    }
+    let new_logs = match Logs::open(
+        new_settings.access_log.as_str(),
+        new_settings.error_log.as_str(),
+        new_settings.log_format,
+    ) {
+        Ok(value) => value,
+        Err(error) => {
+            let text = format!("config reload failed: cannot open log file: {}", error);
+            log_message(shared, "error", text.as_str());
+            return false;
+        }
+    };
+    {
+        let mut guard = match shared.config.write() {
+            Ok(value) => value,
+            Err(_) => {
+                log_message(shared, "error", "config reload failed: config lock unavailable");
+                return false;
+            }
+        };
+        *guard = Arc::new(runtime_from_settings(&new_settings));
+    }
+    {
+        let mut guard = match shared.logs.lock() {
+            Ok(value) => value,
+            Err(_) => {
+                log_message(shared, "error", "config reload failed: log lock unavailable");
+                return false;
+            }
+        };
+        *guard = new_logs;
+    }
+    shared.metrics.reloaded();
+    *current = new_settings;
+    log_message(shared, "info", "config reloaded");
+    true
+}
+
 fn main() -> io::Result<()> {
     let raw_args: Vec<String> = env::args().collect();
     let cli = match parse_cli(raw_args.as_slice()) {
@@ -1581,21 +1661,9 @@ fn main() -> io::Result<()> {
             process::exit(2);
         }
     };
-    let runtime = RuntimeConfig {
-        root: settings.root.clone(),
-        index_file: settings.index_file.clone(),
-        max_head_bytes: settings.max_head_bytes,
-        max_target_bytes: settings.max_target_bytes,
-        keepalive_requests: settings.keepalive_requests,
-        read_timeout_ms: settings.read_timeout_ms,
-        write_timeout_ms: settings.write_timeout_ms,
-        max_connections_per_loop: settings.max_connections_per_loop,
-        metrics_path: settings.metrics_path.clone(),
-        server_header: settings.server_header,
-        log_access: settings.access_log.len() > 0,
-    };
+    let runtime = runtime_from_settings(&settings);
     let shared = Arc::new(Shared {
-        config: RwLock::new(runtime),
+        config: RwLock::new(Arc::new(runtime)),
         logs: Mutex::new(logs),
         metrics: Metrics::new(),
         shutdown: AtomicBool::new(false),
@@ -1667,9 +1735,19 @@ fn main() -> io::Result<()> {
         loop_main(shared_loop, listeners);
     });
 
-    match signals.wait() {
-        Ok(_) => {}
-        Err(_) => {}
+    let mut current_settings = settings;
+    loop {
+        let signal = match signals.wait() {
+            Ok(value) => value,
+            Err(_) => continue,
+        };
+        match signal {
+            Signal::Hangup => {
+                reload_server(&shared, &mut current_settings, raw_args.as_slice());
+            }
+            Signal::Interrupt | Signal::Terminate => break,
+            _ => {}
+        }
     }
 
     log_message(&shared, "info", "shutting down");
