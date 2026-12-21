@@ -4,101 +4,101 @@
 
 | Server | Workload | Requests/sec (median) | Runs (req/s) | Transfer/sec | p50 | p99 | CPU | Peak RSS | Socket errors |
 |---|---|---:|---|---:|---:|---:|---:|---:|---|
-| finito | 1k.bin | 516,539 | 576,473, 502,005, 516,539 | 656.65 MB/s | 166 us | 591 us | 3.96 cores | 1.6 MB | none |
-| nginx | 1k.bin | 414,953 | 414,953, 418,091, 344,040 | 509.30 MB/s | 228 us | 627 us | 3.96 cores | 20.6 MB | none |
-| lighttpd | 1k.bin | 155,094 | 162,780, 142,851, 155,094 | 184.45 MB/s | 616 us | 1.28 ms | 0.99 cores | 3.2 MB | timeout 97 |
-| caddy | 1k.bin | 88,726 | 86,767, 88,726, 90,545 | 107.72 MB/s | 1.04 ms | 6.48 ms | 3.73 cores | 60.4 MB | timeout 56 |
-| finito | 64k.bin | 220,762 | 226,253, 220,762, 216,389 | 13.54 GB/s | 367 us | 1.32 ms | 3.96 cores | 10.7 MB | none |
-| nginx | 64k.bin | 234,899 | 236,403, 234,899, 234,783 | 14.40 GB/s | 139 us | 43.74 ms | 3.36 cores | 20.6 MB | timeout 15 |
-| lighttpd | 64k.bin | 104,154 | 106,562, 104,154, 103,541 | 6.38 GB/s | 930 us | 1.77 ms | 0.99 cores | 3.2 MB | timeout 96 |
-| caddy | 64k.bin | 50,107 | 50,107, 48,825, 50,310 | 3.07 GB/s | 1.84 ms | 11.73 ms | 3.62 cores | 69.9 MB | none |
-| finito | 1m.bin | 24,725 | 23,549, 24,725, 26,262 | 24.15 GB/s | 2.11 ms | 5.17 ms | 2.10 cores | 8.9 MB | none |
-| nginx | 1m.bin | 31,653 | 31,195, 31,653, 32,040 | 30.92 GB/s | 1.62 ms | 3.45 ms | 1.44 cores | 20.6 MB | none |
-| lighttpd | 1m.bin | 15,256 | 15,256, 14,575, 15,278 | 14.91 GB/s | 6.51 ms | 9.29 ms | 0.99 cores | 3.2 MB | none |
-| caddy | 1m.bin | 6,244 | 6,244, 6,236, 6,397 | 6.10 GB/s | 17.32 ms | 100.75 ms | 3.60 cores | 72.6 MB | timeout 1 |
-| finito | 8m.bin | 3,611 | 3,691, 3,441, 3,611 | 28.23 GB/s | 19.06 ms | 52.13 ms | 0.90 cores | 9.0 MB | none |
-| nginx | 8m.bin | 3,621 | 3,620, 3,652, 3,621 | 28.29 GB/s | 13.63 ms | 59.17 ms | 0.75 cores | 21.7 MB | none |
-| lighttpd | 8m.bin | 2,146 | 2,146, 2,040, 2,164 | 16.85 GB/s | 47.71 ms | 60.03 ms | 0.99 cores | 3.2 MB | none |
-| caddy | 8m.bin | 770 | 832, 770, 764 | 6.07 GB/s | 118.64 ms | 456.36 ms | 3.58 cores | 78.4 MB | none |
+| finito | 1k.bin | 465,723 | 478,005, 465,723, 436,477 | 592.05 MB/s | 179 us | 747 us | 3.97 cores | 1.7 MB | timeout 88 |
+| nginx | 1k.bin | 406,740 | 412,761, 405,179, 406,740 | 499.22 MB/s | 225 us | 739 us | 3.96 cores | 20.8 MB | none |
+| lighttpd | 1k.bin | 151,217 | 154,376, 139,178, 151,217 | 179.84 MB/s | 626 us | 1.44 ms | 0.99 cores | 3.2 MB | none |
+| caddy | 1k.bin | 89,497 | 85,591, 89,497, 92,298 | 108.65 MB/s | 1.02 ms | 6.86 ms | 3.73 cores | 60.6 MB | timeout 5 |
+| finito | 64k.bin | 208,345 | 208,345, 215,413, 201,770 | 12.78 GB/s | 390 us | 1.41 ms | 3.95 cores | 10.7 MB | none |
+| nginx | 64k.bin | 227,075 | 225,822, 227,075, 232,002 | 13.92 GB/s | 152 us | 43.60 ms | 3.41 cores | 20.8 MB | timeout 24 |
+| lighttpd | 64k.bin | 107,434 | 100,390, 107,434, 107,483 | 6.58 GB/s | 900 us | 1.62 ms | 0.99 cores | 3.2 MB | timeout 51 |
+| caddy | 64k.bin | 49,360 | 49,360, 50,269, 48,942 | 3.02 GB/s | 1.86 ms | 12.28 ms | 3.63 cores | 68.7 MB | none |
+| finito | 1m.bin | 26,498 | 23,950, 26,745, 26,498 | 25.89 GB/s | 1.92 ms | 4.68 ms | 1.76 cores | 8.9 MB | timeout 1 |
+| nginx | 1m.bin | 29,374 | 29,663, 28,083, 29,374 | 28.69 GB/s | 1.73 ms | 4.14 ms | 1.59 cores | 20.8 MB | none |
+| lighttpd | 1m.bin | 14,671 | 14,671, 14,580, 14,786 | 14.34 GB/s | 6.82 ms | 10.05 ms | 0.99 cores | 3.2 MB | none |
+| caddy | 1m.bin | 6,486 | 6,436, 6,486, 6,550 | 6.34 GB/s | 17.05 ms | 101.86 ms | 3.62 cores | 72.0 MB | none |
+| finito | 8m.bin | 3,790 | 3,790, 3,778, 3,829 | 29.63 GB/s | 17.36 ms | 48.10 ms | 0.86 cores | 8.9 MB | none |
+| nginx | 8m.bin | 3,536 | 3,565, 3,536, 3,438 | 27.63 GB/s | 14.00 ms | 61.45 ms | 0.78 cores | 21.9 MB | none |
+| lighttpd | 8m.bin | 2,219 | 2,230, 2,219, 2,041 | 17.42 GB/s | 47.29 ms | 55.23 ms | 0.98 cores | 3.2 MB | none |
+| caddy | 8m.bin | 870 | 878, 870, 857 | 6.86 GB/s | 105.17 ms | 409.99 ms | 3.57 cores | 78.1 MB | none |
 
 ## Connection: close (1k.bin, c=100)
 
 | Server | Workload | Requests/sec (median) | Runs (req/s) | Transfer/sec | p50 | p99 | CPU | Peak RSS | Socket errors |
 |---|---|---:|---|---:|---:|---:|---:|---:|---|
-| finito | 1k.bin | 140,841 | 140,108, 142,209, 140,841 | 178.37 MB/s | 281 us | 1.03 ms | 2.87 cores | 9.1 MB | timeout 63 |
-| nginx | 1k.bin | 156,603 | 156,603, 155,857, 157,776 | 191.46 MB/s | 269 us | 1.04 ms | 3.02 cores | 21.6 MB | timeout 55 |
-| lighttpd | 1k.bin | 83,161 | 83,161, 81,946, 88,408 | 100.40 MB/s | 1.13 ms | 1.84 ms | 0.99 cores | 3.9 MB | none |
-| caddy | 1k.bin | 54,338 | 50,639, 54,338, 54,928 | 66.95 MB/s | 1.49 ms | 6.09 ms | 3.64 cores | 61.1 MB | none |
+| finito | 1k.bin | 144,153 | 143,659, 144,612, 144,153 | 182.57 MB/s | 261 us | 860 us | 2.79 cores | 9.2 MB | timeout 58 |
+| nginx | 1k.bin | 151,790 | 151,790, 150,538, 156,652 | 185.58 MB/s | 291 us | 1.18 ms | 3.12 cores | 21.7 MB | timeout 59 |
+| lighttpd | 1k.bin | 80,593 | 81,481, 78,688, 80,593 | 97.30 MB/s | 1.16 ms | 2.25 ms | 0.99 cores | 3.9 MB | none |
+| caddy | 1k.bin | 60,312 | 53,448, 60,312, 61,609 | 74.31 MB/s | 1.31 ms | 5.94 ms | 3.64 cores | 59.6 MB | none |
 
 ## Concurrency sweep (keep-alive, 1k.bin)
 
 | Server | Workload | Requests/sec (median) | Runs (req/s) | Transfer/sec | p50 | p99 | CPU | Peak RSS | Socket errors |
 |---|---|---:|---|---:|---:|---:|---:|---:|---|
-| finito | c=1 | 28,049 | 27,945, 28,675, 28,049 | 35.66 MB/s | 31 us | 211 us | 0.47 cores | 9.9 MB | none |
-| nginx | c=1 | 27,163 | 26,722, 27,163, 27,791 | 33.34 MB/s | 32 us | 263 us | 0.51 cores | 21.6 MB | none |
-| lighttpd | c=1 | 30,624 | 31,150, 29,968, 30,624 | 36.42 MB/s | 29 us | 259 us | 0.45 cores | 3.6 MB | timeout 1 |
-| caddy | c=1 | 14,602 | 14,602, 14,556, 14,702 | 17.73 MB/s | 64 us | 250 us | 1.11 cores | 56.6 MB | timeout 1 |
-| finito | c=16 | 308,789 | 317,663, 308,789, 303,414 | 392.55 MB/s | 42 us | 189 us | 3.27 cores | 9.9 MB | none |
-| nginx | c=16 | 245,453 | 276,217, 241,420, 245,453 | 301.26 MB/s | 53 us | 247 us | 3.39 cores | 21.6 MB | timeout 14 |
-| lighttpd | c=16 | 121,168 | 121,168, 124,215, 116,491 | 144.10 MB/s | 127 us | 379 us | 0.99 cores | 3.6 MB | none |
-| caddy | c=16 | 81,543 | 81,543, 82,926, 79,817 | 99.00 MB/s | 165 us | 3.00 ms | 3.62 cores | 62.4 MB | none |
-| finito | c=100 | 516,539 | 576,473, 502,005, 516,539 | 656.65 MB/s | 166 us | 591 us | 3.96 cores | 1.6 MB | none |
-| nginx | c=100 | 414,953 | 414,953, 418,091, 344,040 | 509.30 MB/s | 228 us | 627 us | 3.96 cores | 20.6 MB | none |
-| lighttpd | c=100 | 155,094 | 162,780, 142,851, 155,094 | 184.45 MB/s | 616 us | 1.28 ms | 0.99 cores | 3.2 MB | timeout 97 |
-| caddy | c=100 | 88,726 | 86,767, 88,726, 90,545 | 107.72 MB/s | 1.04 ms | 6.48 ms | 3.73 cores | 60.4 MB | timeout 56 |
-| finito | c=1000 | 528,063 | 520,083, 529,271, 528,063 | 671.30 MB/s | 1.79 ms | 4.10 ms | 3.91 cores | 19.3 MB | none |
-| nginx | c=1000 | 417,045 | 404,604, 420,931, 417,045 | 511.87 MB/s | 2.16 ms | 5.13 ms | 3.90 cores | 21.6 MB | none |
-| lighttpd | c=1000 | 97,406 | 85,202, 116,210, 97,406 | 115.84 MB/s | 10.20 ms | 13.44 ms | 0.98 cores | 6.7 MB | none |
-| caddy | c=1000 | 79,448 | 80,366, 79,328, 79,448 | 96.45 MB/s | 12.06 ms | 49.52 ms | 3.73 cores | 104.9 MB | timeout 1 |
+| finito | c=1 | 28,508 | 28,057, 29,183, 28,508 | 36.24 MB/s | 30 us | 162 us | 0.47 cores | 10.8 MB | none |
+| nginx | c=1 | 25,690 | 25,117, 26,649, 25,690 | 31.53 MB/s | 33 us | 189 us | 0.50 cores | 21.7 MB | none |
+| lighttpd | c=1 | 31,121 | 31,262, 30,945, 31,121 | 37.01 MB/s | 29 us | 136 us | 0.45 cores | 3.6 MB | timeout 1 |
+| caddy | c=1 | 14,665 | 14,845, 14,665, 14,618 | 17.80 MB/s | 63 us | 230 us | 1.10 cores | 53.9 MB | timeout 1 |
+| finito | c=16 | 277,597 | 263,943, 277,597, 297,586 | 352.89 MB/s | 45 us | 257 us | 3.29 cores | 10.8 MB | none |
+| nginx | c=16 | 261,226 | 258,306, 263,799, 261,226 | 320.62 MB/s | 51 us | 223 us | 3.40 cores | 21.7 MB | timeout 14 |
+| lighttpd | c=16 | 123,538 | 126,522, 123,538, 118,346 | 146.92 MB/s | 124 us | 322 us | 0.99 cores | 3.6 MB | timeout 15 |
+| caddy | c=16 | 79,408 | 77,832, 79,408, 81,667 | 96.40 MB/s | 168 us | 2.84 ms | 3.63 cores | 59.9 MB | none |
+| finito | c=100 | 465,723 | 478,005, 465,723, 436,477 | 592.05 MB/s | 179 us | 747 us | 3.97 cores | 1.7 MB | timeout 88 |
+| nginx | c=100 | 406,740 | 412,761, 405,179, 406,740 | 499.22 MB/s | 225 us | 739 us | 3.96 cores | 20.8 MB | none |
+| lighttpd | c=100 | 151,217 | 154,376, 139,178, 151,217 | 179.84 MB/s | 626 us | 1.44 ms | 0.99 cores | 3.2 MB | none |
+| caddy | c=100 | 89,497 | 85,591, 89,497, 92,298 | 108.65 MB/s | 1.02 ms | 6.86 ms | 3.73 cores | 60.6 MB | timeout 5 |
+| finito | c=1000 | 502,361 | 514,891, 481,907, 502,361 | 638.62 MB/s | 1.79 ms | 4.86 ms | 3.91 cores | 20.9 MB | timeout 302 |
+| nginx | c=1000 | 407,870 | 409,543, 407,870, 406,041 | 500.61 MB/s | 2.35 ms | 4.85 ms | 3.90 cores | 21.7 MB | none |
+| lighttpd | c=1000 | 82,137 | 77,622, 82,137, 92,951 | 97.68 MB/s | 11.91 ms | 15.25 ms | 0.98 cores | 6.6 MB | none |
+| caddy | c=1000 | 79,142 | 79,142, 78,861, 79,966 | 96.08 MB/s | 12.09 ms | 51.46 ms | 3.76 cores | 101.8 MB | none |
 
 ## Additional workloads
 
 | Server | Workload | Requests/sec (median) | Runs (req/s) | Transfer/sec | p50 | p99 | CPU | Peak RSS | Socket errors |
 |---|---|---:|---|---:|---:|---:|---:|---:|---|
-| finito | HEAD 1m.bin | 419,749 | 419,749, 423,668, 408,501 | - | - | - | 3.82 cores | 9.2 MB | none |
-| nginx | HEAD 1m.bin | 378,549 | 378,549, 368,161, 388,595 | - | - | - | 3.81 cores | 21.6 MB | none |
-| lighttpd | HEAD 1m.bin | 86,984 | 86,984, 88,250, 83,146 | - | - | - | 0.96 cores | 3.8 MB | none |
-| caddy | HEAD 1m.bin | 89,376 | 89,376, 89,269, 89,771 | - | - | - | 3.58 cores | 63.1 MB | none |
-| finito | Range bytes=0-1023 on 1m.bin | 490,654 | 486,823, 490,654, 497,193 | 648.54 MB/s | 177 us | 570 us | 3.97 cores | 9.2 MB | timeout 99 |
-| nginx | Range bytes=0-1023 on 1m.bin | 399,147 | 399,752, 399,147, 388,755 | 501.70 MB/s | 235 us | 734 us | 3.96 cores | 21.6 MB | timeout 94 |
-| lighttpd | Range bytes=0-1023 on 1m.bin | 149,688 | 150,582, 145,934, 149,688 | 185.30 MB/s | 615 us | 1.47 ms | 0.99 cores | 3.8 MB | none |
-| caddy | Range bytes=0-1023 on 1m.bin | 78,088 | 78,088, 77,162, 78,302 | 98.67 MB/s | 1.16 ms | 7.10 ms | 3.75 cores | 63.8 MB | none |
-| finito | If-None-Match on 1k.bin | 528,199 | 528,199, 523,441, 531,826 | 118.37 MB/s | 163 us | 534 us | 3.96 cores | 9.2 MB | timeout 89 |
-| nginx | If-None-Match on 1k.bin | 501,533 | 509,028, 501,533, 493,965 | 90.40 MB/s | 180 us | 591 us | 3.95 cores | 21.6 MB | none |
-| lighttpd | If-None-Match on 1k.bin | 168,496 | 174,465, 152,167, 168,496 | 30.37 MB/s | 557 us | 1.25 ms | 0.99 cores | 3.8 MB | none |
-| caddy | If-None-Match on 1k.bin | 98,660 | 97,500, 99,013, 98,660 | 12.14 MB/s | 920 us | 5.86 ms | 3.73 cores | 62.7 MB | timeout 1 |
-| finito | Mixed paths (hello/1k/64k/1m/sub/index.html) | 135,925 | 138,510, 114,425, 135,925 | 23.62 GB/s | 458 us | 1.46 ms | 3.33 cores | 12.2 MB | none |
-| nginx | Mixed paths (hello/1k/64k/1m/sub/index.html) | 142,011 | 143,080, 138,697, 142,011 | 24.67 GB/s | 380 us | 37.32 ms | 2.53 cores | 21.6 MB | timeout 61 |
-| lighttpd | Mixed paths (hello/1k/64k/1m/sub/index.html) | 55,326 | 58,118, 55,326, 55,124 | 9.61 GB/s | 1.13 ms | 6.33 ms | 0.99 cores | 3.8 MB | timeout 51 |
-| caddy | Mixed paths (hello/1k/64k/1m/sub/index.html) | 23,528 | 23,466, 23,856, 23,528 | 4.09 GB/s | 3.46 ms | 32.42 ms | 3.59 cores | 72.3 MB | none |
+| finito | HEAD 1m.bin | 415,213 | 416,366, 411,994, 415,213 | - | - | - | 3.83 cores | 9.3 MB | none |
+| nginx | HEAD 1m.bin | 389,742 | 390,200, 389,742, 388,852 | - | - | - | 3.82 cores | 21.7 MB | none |
+| lighttpd | HEAD 1m.bin | 85,949 | 88,515, 82,694, 85,949 | - | - | - | 0.96 cores | 3.9 MB | none |
+| caddy | HEAD 1m.bin | 95,377 | 93,187, 97,698, 95,377 | - | - | - | 3.61 cores | 60.3 MB | none |
+| finito | Range bytes=0-1023 on 1m.bin | 474,164 | 474,164, 466,169, 479,294 | 626.74 MB/s | 182 us | 606 us | 3.97 cores | 9.3 MB | none |
+| nginx | Range bytes=0-1023 on 1m.bin | 393,631 | 409,265, 393,631, 388,182 | 494.77 MB/s | 232 us | 780 us | 3.85 cores | 21.7 MB | timeout 98 |
+| lighttpd | Range bytes=0-1023 on 1m.bin | 143,466 | 143,466, 149,105, 143,031 | 177.59 MB/s | 658 us | 1.40 ms | 1.00 cores | 3.9 MB | timeout 24 |
+| caddy | Range bytes=0-1023 on 1m.bin | 84,461 | 87,369, 84,461, 80,314 | 106.73 MB/s | 1.08 ms | 6.58 ms | 3.74 cores | 60.9 MB | none |
+| finito | If-None-Match on 1k.bin | 503,208 | 516,004, 492,684, 503,208 | 112.77 MB/s | 173 us | 544 us | 3.85 cores | 9.4 MB | timeout 99 |
+| nginx | If-None-Match on 1k.bin | 500,413 | 505,548, 487,182, 500,413 | 90.19 MB/s | 179 us | 632 us | 3.96 cores | 21.7 MB | none |
+| lighttpd | If-None-Match on 1k.bin | 162,649 | 162,649, 162,332, 167,869 | 29.32 MB/s | 576 us | 1.34 ms | 0.99 cores | 3.9 MB | none |
+| caddy | If-None-Match on 1k.bin | 101,456 | 99,556, 101,671, 101,456 | 12.48 MB/s | 900 us | 5.77 ms | 3.75 cores | 60.1 MB | timeout 55 |
+| finito | Mixed paths (hello/1k/64k/1m/sub/index.html) | 140,312 | 140,312, 140,693, 137,190 | 24.38 GB/s | 422 us | 1.43 ms | 3.13 cores | 12.2 MB | none |
+| nginx | Mixed paths (hello/1k/64k/1m/sub/index.html) | 137,472 | 137,472, 137,469, 141,157 | 23.88 GB/s | 410 us | 37.08 ms | 2.89 cores | 21.7 MB | timeout 52 |
+| lighttpd | Mixed paths (hello/1k/64k/1m/sub/index.html) | 52,304 | 52,884, 48,994, 52,304 | 9.08 GB/s | 1.19 ms | 6.41 ms | 0.99 cores | 3.6 MB | timeout 48 |
+| caddy | Mixed paths (hello/1k/64k/1m/sub/index.html) | 24,269 | 24,300, 24,269, 21,976 | 4.21 GB/s | 3.36 ms | 32.95 ms | 3.61 cores | 67.7 MB | none |
 
 ## HTTP/1.0 keep-alive via ab (1k.bin, c=100)
 
 | Server | Requests/sec (median) | Runs (req/s) | Failed requests (3 runs) | Keep-Alive requests (3 runs) | CPU | Peak RSS |
 |---|---:|---|---:|---:|---:|---:|
-| finito | 297,741 | 307,830, 297,741, 288,485 | 0 | 599545 | 1.48 cores | 9.8 MB |
-| nginx | 294,734 | 260,138, 298,559, 294,734 | 0 | 599560 | 1.62 cores | 21.6 MB |
-| lighttpd | 298,735 | 298,735, 303,825, 296,459 | 0 | 599562 | 0.82 cores | 3.6 MB |
-| caddy | 95,341 | 96,109, 95,341, 94,058 | 0 | 600000 | 3.54 cores | 63.3 MB |
+| finito | 253,335 | 180,431, 253,335, 300,029 | 0 | 599592 | 1.32 cores | 10.8 MB |
+| nginx | 257,266 | 257,266, 230,491, 297,423 | 0 | 599538 | 1.57 cores | 21.7 MB |
+| lighttpd | 283,959 | 268,510, 283,959, 295,076 | 0 | 599555 | 0.86 cores | 3.6 MB |
+| caddy | 95,221 | 92,986, 97,479, 95,221 | 0 | 600000 | 3.63 cores | 60.2 MB |
 
 ## HTTP/1.0 keep-alive via multi-threaded load_client (1k.bin, c=100)
 
 | Server | Workload | Requests/sec (median) | Runs (req/s) | Transfer/sec | p50 | p99 | CPU | Peak RSS | Socket errors |
 |---|---|---:|---|---:|---:|---:|---:|---:|---|
-| finito | 1k.bin | 380,461 | 379,056, 385,506, 380,461 | - | - | - | 3.83 cores | 9.9 MB | none |
-| nginx | 1k.bin | 315,221 | 315,221, 313,445, 317,709 | - | - | - | 3.82 cores | 21.6 MB | none |
-| lighttpd | 1k.bin | 85,378 | 85,378, 86,222, 83,447 | - | - | - | 0.96 cores | 3.6 MB | none |
-| caddy | 1k.bin | 76,681 | 76,681, 75,035, 77,087 | - | - | - | 3.59 cores | 64.4 MB | none |
+| finito | 1k.bin | 368,732 | 378,436, 355,679, 368,732 | - | - | - | 3.83 cores | 10.8 MB | none |
+| nginx | 1k.bin | 315,768 | 320,695, 314,702, 315,768 | - | - | - | 3.82 cores | 21.7 MB | none |
+| lighttpd | 1k.bin | 83,930 | 83,616, 83,930, 85,239 | - | - | - | 0.96 cores | 3.6 MB | none |
+| caddy | 1k.bin | 76,146 | 77,675, 76,146, 74,586 | - | - | - | 3.60 cores | 61.2 MB | none |
 
 ## Cold-cache GET latency (posix_fadvise eviction before each request)
 
 | Server | File | Size | Median TTFB | Median total | p95 total | OK/iterations |
 |---|---|---:|---:|---:|---:|---:|
-| finito | 1m.bin | 1.0 MiB | 0.05 ms | 0.66 ms | 1.47 ms | 11/11 |
-| finito | 8m.bin | 8.0 MiB | 0.08 ms | 4.51 ms | 5.91 ms | 11/11 |
-| nginx | 1m.bin | 1.0 MiB | 0.26 ms | 0.68 ms | 1.62 ms | 11/11 |
-| nginx | 8m.bin | 8.0 MiB | 0.52 ms | 4.95 ms | 7.85 ms | 11/11 |
-| lighttpd | 1m.bin | 1.0 MiB | 0.09 ms | 0.45 ms | 1.62 ms | 11/11 |
-| lighttpd | 8m.bin | 8.0 MiB | 0.52 ms | 4.98 ms | 5.25 ms | 11/11 |
-| caddy | 1m.bin | 1.0 MiB | 0.51 ms | 1.59 ms | 2.57 ms | 11/11 |
-| caddy | 8m.bin | 8.0 MiB | 0.65 ms | 5.62 ms | 7.98 ms | 11/11 |
+| finito | 1m.bin | 1.0 MiB | 0.07 ms | 0.79 ms | 1.21 ms | 11/11 |
+| finito | 8m.bin | 8.0 MiB | 0.11 ms | 5.39 ms | 6.34 ms | 11/11 |
+| nginx | 1m.bin | 1.0 MiB | 0.36 ms | 0.73 ms | 1.50 ms | 11/11 |
+| nginx | 8m.bin | 8.0 MiB | 0.52 ms | 4.97 ms | 5.50 ms | 11/11 |
+| lighttpd | 1m.bin | 1.0 MiB | 0.30 ms | 0.65 ms | 1.48 ms | 11/11 |
+| lighttpd | 8m.bin | 8.0 MiB | 0.51 ms | 4.90 ms | 5.88 ms | 11/11 |
+| caddy | 1m.bin | 1.0 MiB | 0.35 ms | 1.23 ms | 1.84 ms | 11/11 |
+| caddy | 8m.bin | 8.0 MiB | 0.59 ms | 4.85 ms | 5.78 ms | 11/11 |

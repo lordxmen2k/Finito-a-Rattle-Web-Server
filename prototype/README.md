@@ -390,28 +390,28 @@ cache, 2 s warmup then 3 x 5 s runs, median reported). Full method, tables,
 CPU/RSS samples and caveats: [`PERFORMANCE.md`](PERFORMANCE.md); raw logs in
 `results/bench/raw/`.
 
-- Keep-alive, median requests/sec at c=100: **Finito 516,539 (1 KiB, 124% of
-  nginx), 220,762 (64 KiB, 94%), 24,725 (1 MiB, 78%) and 3,611 (8 MiB,
-  100%)**; nginx 414,953 / 234,899 / 31,653 / 3,621; lighttpd 155,094 /
-  104,154 / 15,256 / 2,146; Caddy 88,726 / 50,107 / 6,244 / 770. Finito also
-  leads at c=16 (308,789 vs 245,453) and c=1000 (528,063 vs 417,045; p99
-  4.10 ms vs 5.13 ms, 19.3 vs 21.6 MB RSS, no timeouts); lighttpd leads c=1
-  narrowly (30,624 vs 28,049).
-- `Connection: close`, 1 KiB: Finito 140,841 req/s — 90% of nginx (156,603),
-  ahead of lighttpd (83,161) and Caddy (54,338).
-- Additional workloads: Range 490,654 (123% of nginx), If-None-Match 528,199
-  (105%), HEAD 1m 419,749 via compiled `load_client.c` (111%), mixed paths
-  135,925 (96%, p99 1.46 ms vs nginx 37.32 ms). HTTP/1.0 via `ab`: Finito
-  297,741 vs nginx 294,734 (client-limited near ~300k); HTTP/1.0 via
-  multi-threaded `load_client.c`: 380,461 vs 315,221 (121%). Cold-cache GET
-  (`posix_fadvise`, 11 iterations, best-effort guest page cache): lowest TTFB
-  (0.05 ms for 1 MiB, 0.08 ms for 8 MiB) and lowest 8 MiB total median
-  (4.51 ms vs nginx 4.95, lighttpd 4.98, Caddy 5.62 ms). Precompressed
-  `.br`/`.gz` sidecars are implemented and tested but have no benchmark row
-  (clients send no `Accept-Encoding`). TLS/HTTP/2/HTTP/3 rows do not exist by
-  design: Finito stays FFI-free plain HTTP/1.1 (owner decision; Rattle's std
-  has no crypto/TLS primitives). Results are loopback prototype measurements
-  on WSL2, not production claims.
+- Keep-alive, median requests/sec at c=100: **Finito 465,723 (1 KiB, 114% of
+  nginx), 208,345 (64 KiB, 92%), 26,498 (1 MiB, 90%) and 3,790 (8 MiB,
+  107%)**; nginx 406,740 / 227,075 / 29,374 / 3,536; lighttpd 151,217 /
+  107,434 / 14,671 / 2,219; Caddy 89,497 / 49,360 / 6,486 / 870. Finito also
+  leads at c=1 (28,508 vs nginx 25,690; lighttpd leads c=1 at 31,121), c=16
+  (277,597 vs 261,226) and c=1000 (502,361 vs 407,870; p99 4.86 ms vs
+  4.85 ms, 20.9 vs 21.7 MB RSS, 302 wrk timeouts vs none).
+- `Connection: close`, 1 KiB: Finito 144,153 req/s — 95% of nginx (151,790),
+  ahead of lighttpd (80,593) and Caddy (60,312).
+- Additional workloads: Range 474,164 (120% of nginx), If-None-Match 503,208
+  (101%), HEAD 1m 415,213 via compiled `load_client.c` (107%), mixed paths
+  140,312 (102%, p99 1.43 ms vs nginx 37.08 ms). HTTP/1.0 via `ab`: Finito
+  253,335 vs nginx 257,266 (lighttpd 283,959; client-limited and noisy across
+  runs); HTTP/1.0 via multi-threaded `load_client.c`: 368,732 vs 315,768
+  (117%). Cold-cache GET (`posix_fadvise`, 11 iterations, best-effort guest
+  page cache): lowest TTFB (0.07 ms for 1 MiB, 0.11 ms for 8 MiB) but highest
+  median total on both this round (0.79 ms vs lighttpd 0.65 on 1 MiB; 5.39 ms
+  vs Caddy 4.85 on 8 MiB). Precompressed `.br`/`.gz` sidecars are implemented
+  and tested but have no benchmark row (clients send no `Accept-Encoding`).
+  TLS/HTTP/2/HTTP/3 rows do not exist by design: Finito stays FFI-free plain
+  HTTP/1.1 (owner decision; Rattle's std has no crypto/TLS primitives). Results
+  are loopback prototype measurements on WSL2, not production claims.
 
 ## Capabilities and gaps
 
@@ -611,9 +611,10 @@ and the server's startup line in the error log (stderr by default):
   `Connection: close` churn. Fixed in that round by growing the body buffer
   lazily, counting spawning workers when deciding to grow, keeping at most 32
   idle workers and timing out idle workers after 2 s; the worker pool was then
-  replaced by epoll event loops, which removed the c=1000/p99 gap (528k vs
-  nginx 417k; p99 4.10 vs 5.13 ms) and the old ~89k single-threaded `ab`
-  ceiling (now 297,741 vs nginx 294,734).
+  replaced by epoll event loops, which removed the old c=1000/p99 gap
+  (current campaign: 502,361 vs nginx 407,870; p99 4.86 vs 4.85 ms, 302 wrk
+  timeouts on Finito vs none) and the old ~89k single-threaded `ab` ceiling
+  (now at parity: 253,335 vs nginx 257,266 medians, client-limited and noisy).
 - Precompressed `.br`/`.gz` sidecar negotiation added `Request.accept_encoding`
   and `parse_accept_encodings` to `finito_core` (unit test) and 30 integration
   checks (139 at that round; 173 in the current suite), including q-value

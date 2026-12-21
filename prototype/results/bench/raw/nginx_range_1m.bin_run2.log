@@ -1,14 +1,14 @@
 Running 5s test @ http://127.0.0.1:9002/1m.bin
   4 threads and 100 connections
   Thread Stats   Avg      Stdev     Max   +/- Stdev
-    Latency   249.93us  110.81us   4.93ms   89.39%
-    Req/Sec   100.38k     7.65k  117.62k    85.50%
+    Latency   274.66us  195.89us   2.50ms   81.69%
+    Req/Sec    98.97k    27.33k  195.91k    85.50%
   Latency Distribution
-     50%  236.00us
-     75%  272.00us
-     90%  325.00us
-     99%  698.00us
-  1995901 requests in 5.00s, 2.45GB read
-  Socket errors: connect 0, read 0, write 0, timeout 94
-Requests/sec: 399147.39
-Transfer/sec:    501.70MB
+     50%  232.00us
+     75%  281.00us
+     90%  483.00us
+     99%    0.99ms
+  1968315 requests in 5.00s, 2.42GB read
+  Socket errors: connect 0, read 0, write 0, timeout 98
+Requests/sec: 393631.19
+Transfer/sec:    494.77MB

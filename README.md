@@ -70,20 +70,22 @@ configurable MIME/cache/security headers, method policy, UTF-8 paths, opt-in
 symlinks, basic auth/IP/rate limits), IPv6/Unix sockets/virtual hosts,
 performance evidence, reliability/fuzzing, and pure-Rattle dynamic gzip.
 
-Performance (loopback, container, 2026-12-21; epoll event-loop build):
-keep-alive median throughput at c=100 is 516,539 req/s at 1 KiB (124% of
-nginx's 414,953), 220,762 at 64 KiB (94%), 24,725 at 1 MiB (78%) and 3,611 at
-8 MiB (100%), ahead of lighttpd and Caddy on those rows. Finito also leads
-nginx at c=16 (308,789 vs 245,453), c=1000 (528,063 vs 417,045; p99 4.10 ms
-vs 5.13 ms), HEAD 1m (419,749 vs 378,549), Range (490,654 vs 399,147),
-If-None-Match (528,199 vs 501,533) and multi-threaded HTTP/1.0 (380,461 vs
-315,221), reaches 90% of nginx on `Connection: close` (140,841 vs 156,603)
-and parity under `ab` (297,741 vs 294,734), with lower RSS on keep-alive rows
-(1.6–19.3 MB vs nginx 20.6–21.7 MB). Remaining throughput gap: 1 MiB
-keep-alive (78%); cold-cache GET via `posix_fadvise` is a best-effort guest
-page-cache probe (Finito lowest TTFB and lowest 8 MiB total median).
-TLS/HTTP2/3 are out of scope by owner decision: Finito stays FFI-free plain
-HTTP (Rattle's std has no crypto/TLS primitives). See
+Performance (loopback, container, 2026-12-21; Phase A build `a07ffee1…`):
+keep-alive median throughput at c=100 is 465,723 req/s at 1 KiB (114% of
+nginx's 406,740), 208,345 at 64 KiB (92%), 26,498 at 1 MiB (90%) and 3,790 at
+8 MiB (107%), ahead of lighttpd and Caddy on those rows. Finito also leads
+nginx at c=1 (28,508 vs 25,690), c=16 (277,597 vs 261,226), c=1000 (502,361
+vs 407,870; p99 4.86 ms vs 4.85 ms), HEAD 1m (415,213 vs 389,742), Range
+(474,164 vs 393,631), If-None-Match (503,208 vs 500,413), mixed paths
+(140,312 vs 137,472) and multi-threaded HTTP/1.0 (368,732 vs 315,768), reaches
+95% of nginx on `Connection: close` (144,153 vs 151,790) and parity under `ab`
+(253,335 vs 257,266; client-limited and noisy), with lower RSS on keep-alive
+rows (1.7–10.7 MB vs nginx 20.8–21.9 MB at c=100; 20.9 vs 21.7 MB at c=1000).
+Remaining keep-alive gaps: 64 KiB (92%) and 1 MiB (90%); cold-cache GET via
+`posix_fadvise` is a best-effort guest page-cache probe (lowest TTFB, but
+slowest total median this round). TLS/HTTP2/3 are out of scope by owner
+decision: Finito stays FFI-free plain HTTP (Rattle's std has no crypto/TLS
+primitives). See
 [`prototype/PERFORMANCE.md`](prototype/PERFORMANCE.md) for method, limitations
 and remaining levers, and the gap list in
 [`prototype/CAPABILITIES.md`](prototype/CAPABILITIES.md).

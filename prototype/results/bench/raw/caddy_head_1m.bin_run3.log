@@ -1,5 +1,5 @@
 Running HEAD test @ http://127.0.0.1:9004/1m.bin
   1 process and 100 connections
-449130 requests in 5.00s
-Requests/sec: 89770.77
+477055 requests in 5.00s
+Requests/sec: 95377.40
 Socket errors: connect 0, read 0, write 0, timeout 0

@@ -24,23 +24,23 @@ Document Path:          /1k.bin
 Document Length:        1024 bytes
 
 Concurrency Level:      100
-Time taken for tests:   2.126 seconds
+Time taken for tests:   2.100 seconds
 Complete requests:      200000
 Failed requests:        0
 Keep-Alive requests:    200000
 Total transferred:      259400000 bytes
 HTML transferred:       204800000 bytes
-Requests per second:    94058.11 [#/sec] (mean)
-Time per request:       1.063 [ms] (mean)
+Requests per second:    95221.00 [#/sec] (mean)
+Time per request:       1.050 [ms] (mean)
 Time per request:       0.011 [ms] (mean, across all concurrent requests)
-Transfer rate:          119134.15 [Kbytes/sec] received
+Transfer rate:          120607.07 [Kbytes/sec] received
 
 Connection Times (ms)
               min  mean[+/-sd] median   max
 Connect:        0    0   0.0      0       1
-Processing:     0    1   1.2      1      15
-Waiting:        0    1   1.2      1      15
-Total:          0    1   1.2      1      15
+Processing:     0    1   1.1      1      11
+Waiting:        0    1   1.1      1      11
+Total:          0    1   1.1      1      11
 
 Percentage of the requests served within a certain time (ms)
   50%      1
@@ -49,6 +49,6 @@ Percentage of the requests served within a certain time (ms)
   80%      2
   90%      2
   95%      3
-  98%      5
-  99%      6
- 100%     15 (longest request)
+  98%      4
+  99%      5
+ 100%     11 (longest request)

@@ -86,8 +86,8 @@ the matrix does not mean the feature was enabled in the benchmark config.
 | Multi-core serving model | ✅ `loops` epoll loops (default `min(available_parallelism, 8)`, 1..8; 4 in the benchmark container), each cloning every configured nonblocking listener via `EPOLLEXCLUSIVE`; accept batches bounded for fairness | ✅ worker processes | ✅ goroutines | ⚠️ single event-loop process |
 | Bounded connection count / timeouts | ✅ configurable `max_connections_per_loop` (16..4096, default 4096), 100 ms epoll timeout, configurable read/write deadlines (defaults 10 s / 30 s), idle/partial connections closed on shutdown | ✅ | ✅ | ✅ (max connections) |
 | Preallocated response buffers | ✅ per-loop reusable Scratch strings/ETag; per-connection input/output `Vec`s reused across keep-alive requests and pipelining | ✅ | ✅ | ✅ |
-| Measured keep-alive throughput vs nginx | See `PERFORMANCE.md`: above nginx at 1 KiB (124%), c=16 (126%), c=1000 (127%), HEAD (111%), Range (123%) and If-None-Match (105%); 94% at 64 KiB, 78% at 1 MiB, 100% at 8 MiB | 100% (baseline) | far below | far below |
-| Measured `Connection: close` throughput vs nginx | See `PERFORMANCE.md`: 140,841 vs 156,603 req/s (90%), event-loop accept and writes | 100% (baseline) | below | below |
+| Measured keep-alive throughput vs nginx | See `PERFORMANCE.md`: above nginx at 1 KiB (114%), c=1 (111%), c=16 (106%), c=1000 (123%), 8 MiB (107%), HEAD (107%), Range (120%), If-None-Match (101%), mixed paths (102%) and HTTP/1.0 `load_client` (117%); 92% at 64 KiB, 90% at 1 MiB; `ab` parity (98%, client-limited) | 100% (baseline) | far below | far below |
+| Measured `Connection: close` throughput vs nginx | See `PERFORMANCE.md`: 144,153 vs 151,790 req/s (95%), event-loop accept and writes | 100% (baseline) | below | below |
 
 See [`PERFORMANCE.md`](PERFORMANCE.md) for method, tables and caveats.
 
@@ -185,8 +185,9 @@ server. Status of every item is currently **open** unless noted.
      `epoll_ctl_{add,del,mod}` and `setsockopt_reuseport` are exposed by
      Rattle's safe std. Finito uses the shared listener with `EPOLLEXCLUSIVE`
      rather than one `SO_REUSEPORT` socket per loop; the measured c=1000 and
-     `Connection: close` rows in `PERFORMANCE.md` show this already matches or
-     beats nginx, so separate pre-bind listeners were not needed.
+     `Connection: close` rows in `PERFORMANCE.md` show this already leads at
+     c=1000 (123%) and reaches 95% on `Connection: close`, so separate pre-bind
+     listeners were not needed.
    - Evidence: integration suite (`graceful shutdown on SIGTERM`, 1000-request
      connection cap, HTTP/1.0 keep-alive, 200 sequential new connections, 40
      concurrent requests, 8-request pipelining) and `PERFORMANCE.md`.
@@ -334,8 +335,8 @@ FFI-free data path.
 |---|---|---|
 | HTTP/1.1 static serving | Strong: strict parsing, keep-alive, pipelining, conditional GET, single ranges, precompressed `.br`/`.gz` sidecars | Core matches; missing `If-Match`/`If-Unmodified-Since`/`If-Range`/multi-range and dynamic compression |
 | Path safety | Strongest: ASCII-only, symlink deny (including sidecars), traversal 400 | Stricter than all; less flexible than nginx's configurable symlink policy |
-| Performance (plain HTTP/1.1 keep-alive) | Event-driven epoll loops; see `PERFORMANCE.md` for the full updated tables | See `PERFORMANCE.md`: leads nginx at 1 KiB, c=16/100/1000, HEAD, Range, If-None-Match; 94% at 64 KiB, 78% at 1 MiB (only clear throughput gap), 100% at 8 MiB; operations gaps remain |
-| Performance (`Connection: close`) | Event-driven accept/write; 140,841 req/s (90% of nginx) | See `PERFORMANCE.md` |
+| Performance (plain HTTP/1.1 keep-alive) | Event-driven epoll loops; see `PERFORMANCE.md` for the full updated tables | See `PERFORMANCE.md`: leads nginx at 1 KiB, c=1/16/100/1000, 8 MiB, HEAD, Range, If-None-Match and mixed paths; 92% at 64 KiB, 90% at 1 MiB; operations gaps remain |
+| Performance (`Connection: close`) | Event-driven accept/write; 144,153 req/s (95% of nginx) | See `PERFORMANCE.md` |
 | Protocols beyond HTTP/1.1 | None by design: plain HTTP/1.1, FFI-free (TLS/HTTP2/3 out of scope, #10) | nginx/Caddy/lighttpd all have TLS; nginx/lighttpd HTTP/2; Caddy HTTP/3 |
 | Operations | Good: config file + validated CLI, multiple bind listeners, access/error logs, Prometheus metrics, safe SIGHUP reload, graceful SIGTERM/SIGINT shutdown, sample config/Dockerfile/systemd/release script | Still missing built-in privilege drop, published image/packages, histograms/tracing; no zero-downtime binary upgrade |
 | Assurance | Unique: formal memory-safety verdict, no FFI | No reference has a machine-checked safety proof |

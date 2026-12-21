@@ -1,5 +1,5 @@
 Running GET test @ http://127.0.0.1:9004/1k.bin
   1 process and 100 connections
-375324 requests in 5.00s
-Requests/sec: 75035.14
+380925 requests in 5.00s
+Requests/sec: 76145.50
 Socket errors: connect 0, read 0, write 0, timeout 0
