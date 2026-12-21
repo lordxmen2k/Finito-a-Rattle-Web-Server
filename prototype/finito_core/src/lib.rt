@@ -38,6 +38,9 @@ pub struct Request {
     pub if_modified_since: Option<String>,
     pub range: Option<String>,
     pub accept_encoding: Option<String>,
+    pub http_10: bool,
+    pub referer: Option<String>,
+    pub user_agent: Option<String>,
 }
 
 /// What a client's `Accept-Encoding` header allows Finito to serve from precompressed
@@ -397,6 +400,11 @@ fn parse_u64_digits(bytes: &[u8]) -> Option<u64> {
 
 /// Parses a complete request head, including its final CRLFCRLF.
 pub fn parse_head(head: &[u8]) -> Result<Request, ParseError> {
+    parse_head_limited(head, MAX_TARGET_BYTES)
+}
+
+/// Parses a complete request head with a configurable request-target limit.
+pub fn parse_head_limited(head: &[u8], max_target_bytes: usize) -> Result<Request, ParseError> {
     let line_end = match find_crlf(head, 0) {
         Some(pos) => pos,
         None => return Err(ParseError::BadRequest),
@@ -432,7 +440,7 @@ pub fn parse_head(head: &[u8]) -> Result<Request, ParseError> {
         return Err(ParseError::BadRequest);
     };
 
-    if target_bytes.len() > MAX_TARGET_BYTES {
+    if target_bytes.len() > max_target_bytes {
         return Err(ParseError::UriTooLong);
     }
     if target_bytes[0] != b'/' {
@@ -465,6 +473,8 @@ pub fn parse_head(head: &[u8]) -> Result<Request, ParseError> {
     let mut range: Option<String> = None;
     let mut accept_encoding_seen = false;
     let mut accept_encoding: Option<String> = None;
+    let mut referer: Option<String> = None;
+    let mut user_agent: Option<String> = None;
 
     loop {
         let crlf = match find_crlf(head, pos) {
@@ -546,6 +556,14 @@ pub fn parse_head(head: &[u8]) -> Result<Request, ParseError> {
                 accept_encoding = Some(string_from_bytes(value)?);
                 accept_encoding_seen = true;
             }
+        } else if eq_ascii_ci(name, b"referer") {
+            if referer.is_none() {
+                referer = Some(string_from_bytes(value)?);
+            }
+        } else if eq_ascii_ci(name, b"user-agent") {
+            if user_agent.is_none() {
+                user_agent = Some(string_from_bytes(value)?);
+            }
         }
     }
 
@@ -571,6 +589,9 @@ pub fn parse_head(head: &[u8]) -> Result<Request, ParseError> {
         if_modified_since,
         range,
         accept_encoding,
+        http_10: !is_1_1,
+        referer,
+        user_agent,
     })
 }
 
@@ -639,11 +660,19 @@ fn percent_decode_path(raw: &[u8]) -> Result<Vec<u8>, ParseError> {
 /// Decodes an origin-form request target and removes `.` and empty segments.
 /// Any `..` segment is refused rather than resolved.
 pub fn normalize_url_path(raw_target: &str) -> Result<UrlPath, ParseError> {
+    normalize_url_path_limited(raw_target, MAX_TARGET_BYTES)
+}
+
+/// Like `normalize_url_path`, with a configurable request-target limit.
+pub fn normalize_url_path_limited(
+    raw_target: &str,
+    max_target_bytes: usize,
+) -> Result<UrlPath, ParseError> {
     let bytes = raw_target.as_bytes();
     if bytes.len() == 0 || bytes[0] != b'/' {
         return Err(ParseError::BadRequest);
     }
-    if bytes.len() > MAX_TARGET_BYTES {
+    if bytes.len() > max_target_bytes {
         return Err(ParseError::UriTooLong);
     }
     let mut path_end = bytes.len();
@@ -974,6 +1003,92 @@ pub fn format_http_date(epoch_secs: u64) -> String {
     }
 }
 
+/// Appends a Common Log Format timestamp (`21/Dec/2026:08:45:25 +0000`) to `out`.
+pub fn push_clf_date(out: &mut Vec<u8>, epoch_secs: u64) {
+    let clamped = if epoch_secs > 253402300799 {
+        253402300799
+    } else {
+        epoch_secs
+    };
+    let days = (clamped / 86400) as i64;
+    let seconds_of_day = clamped % 86400;
+    let hour = seconds_of_day / 3600;
+    let minute = (seconds_of_day % 3600) / 60;
+    let second = seconds_of_day % 60;
+    let (year, month, day) = civil_from_days(days);
+    push_padded_digits(out, day as u64, 2);
+    out.push(b'/');
+    out.extend_from_slice(month_name(month).as_bytes());
+    out.push(b'/');
+    push_padded_digits(out, year as u64, 4);
+    out.push(b':');
+    push_padded_digits(out, hour, 2);
+    out.push(b':');
+    push_padded_digits(out, minute, 2);
+    out.push(b':');
+    push_padded_digits(out, second, 2);
+    out.extend_from_slice(b" +0000");
+}
+
+pub fn format_clf_date(epoch_secs: u64) -> String {
+    let mut out: Vec<u8> = Vec::with_capacity(26);
+    push_clf_date(&mut out, epoch_secs);
+    match String::from_utf8(out) {
+        Ok(text) => text,
+        Err(_) => String::new(),
+    }
+}
+
+/// Appends an ISO-8601 UTC timestamp (`2026-12-21T08:45:25Z`) to `out`.
+pub fn push_iso8601_utc(out: &mut Vec<u8>, epoch_secs: u64) {
+    let clamped = if epoch_secs > 253402300799 {
+        253402300799
+    } else {
+        epoch_secs
+    };
+    let days = (clamped / 86400) as i64;
+    let seconds_of_day = clamped % 86400;
+    let hour = seconds_of_day / 3600;
+    let minute = (seconds_of_day % 3600) / 60;
+    let second = seconds_of_day % 60;
+    let (year, month, day) = civil_from_days(days);
+    push_padded_digits(out, year as u64, 4);
+    out.push(b'-');
+    push_padded_digits(out, month as u64, 2);
+    out.push(b'-');
+    push_padded_digits(out, day as u64, 2);
+    out.push(b'T');
+    push_padded_digits(out, hour, 2);
+    out.push(b':');
+    push_padded_digits(out, minute, 2);
+    out.push(b':');
+    push_padded_digits(out, second, 2);
+    out.push(b'Z');
+}
+
+pub fn format_iso8601_utc(epoch_secs: u64) -> String {
+    let mut out: Vec<u8> = Vec::with_capacity(20);
+    push_iso8601_utc(&mut out, epoch_secs);
+    match String::from_utf8(out) {
+        Ok(text) => text,
+        Err(_) => String::new(),
+    }
+}
+
+/// Compares the path portion of a request target (before `?`) with `path`.
+pub fn target_path_eq(target: &str, path: &str) -> bool {
+    let bytes = target.as_bytes();
+    let mut end = bytes.len();
+    if let Some(q) = find_byte(bytes, 0, b'?') {
+        end = q;
+    }
+    let path_bytes = path.as_bytes();
+    if end != path_bytes.len() {
+        return false;
+    }
+    bytes_eq(sub(bytes, 0, end), path_bytes)
+}
+
 fn month_from_name(name: &[u8]) -> Option<i64> {
     if eq_ascii_ci(name, b"Jan") {
         Some(1)
@@ -1268,6 +1383,21 @@ mod tests {
         let mut exact: Vec<u8> = Vec::new();
         push_http_date(&mut exact, 784111777);
         assert!(bytes_eq(exact.as_slice(), b"Sun, 06 Nov 1994 08:49:37 GMT"));
+    }
+
+    #[test]
+    fn parses_request_metadata_for_logs() {
+        let head = b"GET /a.txt?x=1 HTTP/1.0\r\nHost: h\r\nReferer: http://x/y\r\nUser-Agent: test agent\r\n\r\n";
+        let req = parse_head(head).unwrap();
+        assert!(req.http_10);
+        assert!(req.referer.as_deref() == Some("http://x/y"));
+        assert!(req.user_agent.as_deref() == Some("test agent"));
+        let limited = parse_head_limited(b"GET /12345 HTTP/1.1\r\nHost: h\r\n\r\n", 4);
+        assert!(limited.is_err());
+        assert!(target_path_eq("/metrics?x=1", "/metrics"));
+        assert!(!target_path_eq("/metricsx", "/metrics"));
+        assert!(format_clf_date(1797842725).as_str() == "21/Dec/2026:08:45:25 +0000");
+        assert!(format_iso8601_utc(1797842725).as_str() == "2026-12-21T08:45:25Z");
     }
 
     #[test]
