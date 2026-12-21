@@ -28,7 +28,7 @@ Loading: 0 packages loaded
 Analyzing: target //prototype/finito_core:finito_core (0 packages loaded, 0 targets configured)
 Analyzing: target //prototype/finito_core:finito_core (0 packages loaded, 0 targets configured)
 
-INFO: Analyzed target //prototype/finito_core:finito_core (0 packages loaded, 1 target configured).
+INFO: Analyzed target //prototype/finito_core:finito_core (0 packages loaded, 3 targets configured).
 INFO: Found 1 target...
 Target //prototype/finito_core:finito_core up-to-date:
   bazel-bin/library/core/core.rtb
@@ -81,8 +81,8 @@ Target //prototype/finito_core:finito_core up-to-date:
   bazel-bin/library/std/std.typing
   bazel-bin/prototype/finito_core/finito_core.tests.theorem
   bazel-bin/prototype/finito_core/finito_core.typing
-INFO: Elapsed time: 0.158s, Critical Path: 0.00s
-INFO: 1 process: 21 action cache hit, 1 internal.
+INFO: Elapsed time: 0.175s, Critical Path: 0.01s
+INFO: 1 process: 22 action cache hit, 1 internal.
 INFO: Build completed successfully, 1 total action
 == build server binary (proved) ==
 Computing main repo mapping: 
@@ -95,9 +95,9 @@ INFO: Analyzed target //prototype/finito:finito (0 packages loaded, 3 targets co
 INFO: Found 1 target...
 Target //prototype/finito:finito up-to-date:
   bazel-bin/prototype/finito/finito
-INFO: Elapsed time: 1.526s, Critical Path: 1.38s
-INFO: 4 processes: 8 action cache hit, 1 internal, 3 processwrapper-sandbox.
-INFO: Build completed successfully, 4 total actions
+INFO: Elapsed time: 0.142s, Critical Path: 0.01s
+INFO: 1 process: 11 action cache hit, 1 internal.
+INFO: Build completed successfully, 1 total action
 == unit tests (proved) ==
 Computing main repo mapping: 
 Loading: 
@@ -109,7 +109,7 @@ INFO: Analyzed target //prototype/finito_core:finito_core_test (0 packages loade
 INFO: Found 1 test target...
 Target //prototype/finito_core:finito_core_test up-to-date:
   bazel-bin/prototype/finito_core/finito_core_test.sh
-INFO: Elapsed time: 0.169s, Critical Path: 0.00s
+INFO: Elapsed time: 0.154s, Critical Path: 0.00s
 INFO: 1 process: 21 action cache hit, 1 internal.
 INFO: Build completed successfully, 1 total action
 PASSED: //prototype/finito_core:finito_core_test (see /root/.cache/bazel/_bazel_root/c4d75bda6272e3ca9179d2fd48fd50ce/execroot/_main/bazel-out/k8-fastbuild/testlogs/prototype/finito_core/finito_core_test/test.log)
@@ -142,9 +142,10 @@ PASS 405
 PASS malformed and hostile request shapes
 PASS header limit 431
 PASS keep-alive reuse
+PASS 1000-request connection cap
 PASS HTTP/1.0 keep-alive reuse
 PASS Connection: close
 PASS pipelined requests
 PASS 40 concurrent requests
-ALL 83 CHECKS PASSED
+ALL 86 CHECKS PASSED
 VERIFY_EXIT=0

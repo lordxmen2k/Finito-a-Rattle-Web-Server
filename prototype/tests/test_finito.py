@@ -322,6 +322,32 @@ def run_tests(binary):
             check(status2 == 200 and body2 == EXPECTED_CSS, "keep-alive second")
             print("PASS keep-alive reuse")
 
+            # The 1000-request connection cap must be announced on the final response.
+            client = Client(port)
+            cap_ok = True
+            final_headers = None
+            for index in range(1000):
+                client.sendall(b"GET /data.txt HTTP/1.1\r\nHost: x\r\n\r\n")
+                status, headers, body = client.read_response()
+                if status != 200 or body != EXPECTED_DATA:
+                    cap_ok = False
+                    break
+                if index < 999:
+                    if headers.get("connection") != "keep-alive":
+                        cap_ok = False
+                        break
+                else:
+                    final_headers = headers
+            check(cap_ok, "999 responses keep the connection alive")
+            check(
+                final_headers is not None and final_headers.get("connection") == "close",
+                f"1000th response carries Connection: close ({final_headers})",
+            )
+            eof = client.read_until_eof()
+            client.close()
+            check(eof == b"", f"connection closes after the 1000th response: {eof!r}")
+            print("PASS 1000-request connection cap")
+
             client = Client(port)
             client.sendall(b"GET /data.txt HTTP/1.0\r\nConnection: keep-alive\r\n\r\n")
             status1, headers1, body1 = client.read_response()

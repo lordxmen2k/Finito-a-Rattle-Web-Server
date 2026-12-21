@@ -1,0 +1,82 @@
+== environment ==
+Linux 05ff7fd9cbd0 6.18.58.1-microsoft-standard-WSL2 #1 SMP PREEMPT_DYNAMIC Tue Oct 27 00:24:11 UTC 2026 x86_64 x86_64 x86_64 GNU/Linux
+28
+model name	: Intel(R) Core(TM) i7-14700F
+nginx: nginx version: nginx/1.24.0 (Ubuntu)
+lighttpd: lighttpd/1.4.74 (ssl) - a light and fast webserver
+caddy: v2.11.9 h1:bhZtcRKQOq0fuLvEgCdPYvUxXyGn9kzjG4lh2332DTE=
+wrk: wrk debian/4.1.0-4build2 [epoll] Copyright (C) 2012 Will Glozer
+finito: 6c95366a5cac5aea2b78651c997aa103a4cb19ae366d4b137c915d83b20385f3  /work/bench/bin/finito
+pinning: server=0-3 client=4-7 t=4 c=100 warmup=2s duration=5s runs=3
+
+== server: finito ==
+  [finito ka 1k.bin warmup] Requests/sec: 298165.82 
+  [finito ka 1k.bin run1] Requests/sec: 263847.95 
+  [finito ka 1k.bin run2]   Socket errors: connect 0, read 0, write 0, timeout 97 Requests/sec: 260046.59 
+  [finito ka 1k.bin run3] Requests/sec: 259445.75 
+  [finito ka 64k.bin warmup] Requests/sec: 168236.35 
+  [finito ka 64k.bin run1] Requests/sec: 165040.72 
+  [finito ka 64k.bin run2] Requests/sec: 163835.81 
+  [finito ka 64k.bin run3] Requests/sec: 156622.67 
+  [finito ka 1m.bin warmup] Requests/sec:  20105.01 
+  [finito ka 1m.bin run1] Requests/sec:  20462.93 
+  [finito ka 1m.bin run2] Requests/sec:  19119.96 
+  [finito ka 1m.bin run3] Requests/sec:  19469.16 
+  [finito close 1k.bin warmup] Requests/sec:  25281.36 
+  [finito close 1k.bin run1] Requests/sec:  24773.68 
+  [finito close 1k.bin run2] Requests/sec:  27985.23 
+  [finito close 1k.bin run3]   Socket errors: connect 0, read 0, write 0, timeout 2 Requests/sec:  28069.98 
+== server: nginx ==
+  [nginx ka 1k.bin warmup] Requests/sec: 392847.09 
+  [nginx ka 1k.bin run1] Requests/sec: 415935.13 
+  [nginx ka 1k.bin run2] Requests/sec: 402950.03 
+  [nginx ka 1k.bin run3] Requests/sec: 403769.14 
+  [nginx ka 64k.bin warmup] Requests/sec: 216207.65 
+  [nginx ka 64k.bin run1] Requests/sec: 222751.24 
+  [nginx ka 64k.bin run2]   Socket errors: connect 0, read 0, write 0, timeout 21 Requests/sec: 233016.13 
+  [nginx ka 64k.bin run3] Requests/sec: 234238.43 
+  [nginx ka 1m.bin warmup] Requests/sec:  26451.99 
+  [nginx ka 1m.bin run1] Requests/sec:  26702.21 
+  [nginx ka 1m.bin run2] Requests/sec:  25540.57 
+  [nginx ka 1m.bin run3] Requests/sec:  25570.05 
+  [nginx close 1k.bin warmup] Requests/sec: 150761.44 
+  [nginx close 1k.bin run1]   Socket errors: connect 0, read 0, write 0, timeout 79 Requests/sec: 148115.41 
+  [nginx close 1k.bin run2] Requests/sec: 155115.22 
+  [nginx close 1k.bin run3] Requests/sec: 155078.74 
+== server: lighttpd ==
+  [lighttpd ka 1k.bin warmup] Requests/sec: 151553.45 
+  [lighttpd ka 1k.bin run1] Requests/sec: 149259.92 
+  [lighttpd ka 1k.bin run2] Requests/sec: 142612.21 
+  [lighttpd ka 1k.bin run3] Requests/sec: 149502.22 
+  [lighttpd ka 64k.bin warmup]   Socket errors: connect 0, read 0, write 0, timeout 96 Requests/sec: 104811.08 
+  [lighttpd ka 64k.bin run1] Requests/sec:  98734.27 
+  [lighttpd ka 64k.bin run2] Requests/sec: 104237.48 
+  [lighttpd ka 64k.bin run3] Requests/sec: 105571.53 
+  [lighttpd ka 1m.bin warmup] Requests/sec:  15045.65 
+  [lighttpd ka 1m.bin run1] Requests/sec:  14233.39 
+  [lighttpd ka 1m.bin run2] Requests/sec:  14295.11 
+  [lighttpd ka 1m.bin run3] Requests/sec:  14491.10 
+  [lighttpd close 1k.bin warmup] Requests/sec:  81140.42 
+  [lighttpd close 1k.bin run1] Requests/sec:  82311.86 
+  [lighttpd close 1k.bin run2] Requests/sec:  79499.82 
+  [lighttpd close 1k.bin run3] Requests/sec:  81531.61 
+== server: caddy ==
+  [caddy ka 1k.bin warmup] Requests/sec:  87892.18 
+  [caddy ka 1k.bin run1] Requests/sec:  86767.16 
+  [caddy ka 1k.bin run2]   Socket errors: connect 0, read 0, write 0, timeout 24 Requests/sec:  86975.61 
+  [caddy ka 1k.bin run3] Requests/sec:  86413.22 
+  [caddy ka 64k.bin warmup] Requests/sec:  48925.61 
+  [caddy ka 64k.bin run1] Requests/sec:  48833.12 
+  [caddy ka 64k.bin run2] Requests/sec:  47408.70 
+  [caddy ka 64k.bin run3] Requests/sec:  46940.34 
+  [caddy ka 1m.bin warmup] Requests/sec:   5875.88 
+  [caddy ka 1m.bin run1] Requests/sec:   6088.47 
+  [caddy ka 1m.bin run2] Requests/sec:   6183.01 
+  [caddy ka 1m.bin run3] Requests/sec:   6216.43 
+  [caddy close 1k.bin warmup] Requests/sec:  44742.21 
+  [caddy close 1k.bin run1] Requests/sec:  54886.80 
+  [caddy close 1k.bin run2] Requests/sec:  57406.23 
+  [caddy close 1k.bin run3]   Socket errors: connect 0, read 0, write 0, timeout 52 Requests/sec:  58913.21 
+
+done; raw logs in /work/bench/raw
+BENCH_EXIT=0

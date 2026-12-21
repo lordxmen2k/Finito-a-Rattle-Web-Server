@@ -1,0 +1,9 @@
+{
+    admin off
+    auto_https off
+}
+
+http://127.0.0.1:9004 {
+    root * /work/bench/site
+    file_server
+}

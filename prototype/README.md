@@ -32,7 +32,12 @@ prototype/
     finito              verified Linux x86-64 binary
   results/
     verify.log, integration.log   logs from the recorded run
+    bench/                        benchmark summary, probe table and raw wrk logs
+  bench/
+    README.md, run_bench.sh, fixture.py, summarize.py, probe.py, configs
   verify.sh             driver: query, build, test, integration, all
+  PERFORMANCE.md        method, results and comparison with nginx/Caddy/lighttpd
+  CAPABILITIES.md       capability matrix, probe highlights and gap backlog
   README.md
 ```
 
@@ -55,7 +60,9 @@ Request line and headers
   bytes (`414`).
 - Keep-alive: default on HTTP/1.1; HTTP/1.0 needs `Connection: keep-alive`;
   `Connection: close` wins over `keep-alive`. At most 1000 requests per
-  connection. Leftover bytes after a head are kept, so pipelined requests work.
+  connection; the 1000th response carries `Connection: close` and the server
+  then closes the connection. Leftover bytes after a head are kept, so pipelined
+  requests work.
 
 Path policy (deliberately narrower than RFC 3986)
 
@@ -180,6 +187,38 @@ described above.
 When running from inside the build container instead, the same binary is at
 `bazel-bin/prototype/finito/finito` relative to `/work/rattle-repo/rattle`.
 
+## Performance
+
+Benchmarked on 2026-12-21 (UTC) against nginx 1.24.0, Caddy 2.11.9 and
+lighttpd 1.4.74 on loopback in the build container (4 server cores and 4 wrk
+cores pinned separately, 100 keep-alive connections, warm page cache, 3 x 5 s
+after 2 s warmup). Full method, tables and caveats: [`PERFORMANCE.md`](PERFORMANCE.md).
+
+- Keep-alive, median requests/sec: nginx first at every size; **Finito second**
+  with 260,047 (1 KiB), 163,836 (64 KiB) and 19,469 (1 MiB) req/s — 64%, 70%
+  and 76% of nginx, ahead of lighttpd (149k / 104k / 14.3k) and Caddy
+  (86.8k / 47.4k / 6.2k).
+- `Connection: close`, 1 KiB: Finito 27,985 req/s — 18% of nginx, 34% of
+  lighttpd, 49% of Caddy. Thread-per-connection is the structural cost.
+- No TLS, HTTP/2 or HTTP/3 numbers exist yet because Finito does not implement
+  them. Results are loopback prototype measurements, not production claims.
+
+## Capabilities and gaps
+
+[`CAPABILITIES.md`](CAPABILITIES.md) tracks Finito against nginx, Caddy and
+lighttpd across protocols, HTTP semantics, performance model, operations,
+security and integrations, with observed probe results
+(`results/bench/probe.md`) and a prioritised backlog. Headline gaps:
+
+- **P0:** bounded connection handling + graceful shutdown, `sendfile`/`writev`
+  body path, configuration file, access/error logging and metrics, fewer
+  per-request allocations.
+- **P1:** `If-Match` / `If-Unmodified-Since` / `If-Range` / multi-range
+  correctness, directory redirect/listing/error pages, configurable MIME and
+  cache headers, compression, TLS strategy, IPv6/Unix sockets/virtual hosts.
+- **Out of scope (recommended):** reverse proxy, FastCGI/CGI, WebDAV, SSI and
+  automatic ACME; keeping these out protects the small proved codebase.
+
 ## Tests
 
 - `src/lib.rt` `#[cfg(test)] mod tests` (9 tests): head-end search, path
@@ -187,17 +226,19 @@ When running from inside the build container instead, the same binary is at
   Host, conditionals), bad requests (missing Host, method, version, transfer
   encoding, content length, obs-fold, duplicate Host, Expect, double space),
   ranges, ETags, MIME mapping, HTTP date format/parse round-trip.
-- `tests/test_finito.py`: raw-socket end-to-end suite against the built binary.
-  Covers 200 headers (including `Server: Finito`), query strings, directory
-  indexes, MIME, HEAD, ETag 304, If-Modified-Since and precedence, ranges
-  (206/416/clamped/suffix/open-ended/multi-range/empty), 404, symlink refusal,
-  405 with Allow, a list of malformed and hostile raw requests (Host and version
-  rules, TE/CL/Expect, obs-fold, double space, raw/encoded/double-encoded/`%2f`
-  traversal, NUL, non-ASCII, relative and absolute-form targets, bad escapes),
-  oversized head 431, keep-alive reuse, HTTP/1.0 keep-alive, `Connection: close`
-  EOF, a pipelined batch of 8 requests over one connection, and 40 concurrent
-  connections. The client keeps a per-connection receive buffer, so pipelined
-  responses are parsed deterministically regardless of TCP segmentation.
+- `tests/test_finito.py`: raw-socket end-to-end suite (86 checks) against the
+  built binary. Covers 200 headers (including `Server: Finito`), query strings,
+  directory indexes, MIME, HEAD, ETag 304, If-Modified-Since and precedence,
+  ranges (206/416/clamped/suffix/open-ended/multi-range/empty), 404, symlink
+  refusal, 405 with Allow, a list of malformed and hostile raw requests (Host
+  and version rules, TE/CL/Expect, obs-fold, double space,
+  raw/encoded/double-encoded/`%2f` traversal, NUL, non-ASCII, relative and
+  absolute-form targets, bad escapes), oversized head 431, keep-alive reuse,
+  the 1000-request connection cap (`Connection: close` on the 1000th response
+  followed by EOF), HTTP/1.0 keep-alive, `Connection: close` EOF, a pipelined
+  batch of 8 requests over one connection, and 40 concurrent connections. The
+  client keeps a per-connection receive buffer, so pipelined responses are
+  parsed deterministically regardless of TCP segmentation.
 
 ## Results
 
@@ -220,21 +261,20 @@ Recorded from the actual runs on 2026-12-21 (UTC) in the Docker container
 | Step | Result | Elapsed |
 |---|---|---|
 | `bazel query "//prototype/..."` | 21 targets listed | - |
-| `bazel build //prototype/finito_core:finito_core` | `Build completed successfully`, 7 actions; theorem and typing checks executed | 2.5 s |
-| `bazel build //prototype/finito:finito` | `Build completed successfully`, 4 actions; the verdict check for this binary passed | 1.5 s |
-| `bazel test --test_output=all //prototype/finito_core:finito_core_test` | `PASSED`; `9 passed, 0 failed` | 2.5 s |
-| `python3 prototype/tests/test_finito.py <binary>` | `ALL 83 CHECKS PASSED` (exit 0) | ~0.05 s |
+| `bazel build //prototype/finito_core:finito_core` | up to date (cached); theorem and typing checks already passed | 0.2 s |
+| `bazel build //prototype/finito:finito` | `Build completed successfully`; theorem and verdict checks executed | 5.4 s |
+| `bazel test --test_output=all //prototype/finito_core:finito_core_test` | `PASSED`; `9 passed, 0 failed` | cached |
+| `python3 prototype/tests/test_finito.py <binary>` | `ALL 86 CHECKS PASSED` (exit 0) | 0.11 s |
 
-The first non-cached build after the rename took 5.4 s for the core library
-(9 actions) and 5.5 s for the binary; the standard library's theorem checks
-were already cached from the earlier full build (148 s after switching to
-the final compiler). The integration suite was also run 10 consecutive times
-after the buffered-client fix; all 10 runs ended with `ALL 83 CHECKS PASSED`.
+This verification ran after the 1000-request connection-cap fix (see Notes):
+the core library was already cached (`finito_core` unchanged), and the binary
+rebuilt in 5.4 s with its theorem and verdict checks executed.
 
 Built server binary: `bazel-bin/prototype/finito/finito`, 316,336 bytes, sha256
-`63bff6c9305b59e16a8e2bc4460d5d87b2494213c5f7500f9b4194aae749183a`.
+`6c95366a5cac5aea2b78651c997aa103a4cb19ae366d4b137c915d83b20385f3`.
 Copies of the binary and run logs are in `prototype/dist/finito`,
-`prototype/results/verify.log` and `prototype/results/integration.log`.
+`prototype/results/verify.log` and `prototype/results/integration.log`;
+benchmark outputs are in `prototype/results/bench/`.
 
 Unit test names reported by the harness:
 
@@ -287,7 +327,13 @@ Finito listening on 0.0.0.0:8080 serving /site
   on loopback. The client now keeps a per-connection receive buffer and the
   pipelining test sends a batch of 8 requests; the timeout did not recur in 10
   consecutive runs.
+- While preparing the benchmark, wrk reported socket read errors on Finito
+  keep-alive runs. The cause was real: after the 1000th request the server
+  closed the socket without a `Connection: close` header on the final
+  response. The server now sets that header on the 1000-request response, and
+  `tests/test_finito.py` checks the header and the subsequent EOF (the suite
+  went from 83 to 86 checks). Read errors did not recur.
 - The verification above is a memory-safety verdict for the two prototype
   crates. It is not a functional-correctness proof, and the limitations in
-  "What is verified, and what is not" still apply. No performance measurements
-  were taken.
+  "What is verified, and what is not" still apply. The benchmark numbers in
+  `PERFORMANCE.md` are loopback prototype measurements, not production claims.

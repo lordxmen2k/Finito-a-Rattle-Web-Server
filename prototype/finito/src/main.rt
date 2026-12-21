@@ -176,7 +176,9 @@ fn confined_path(root: &str, relative: &str) -> Result<String, u16> {
 }
 
 /// Handles one parsed request. Returns true when the connection may be reused.
-fn respond(stream: &mut TcpStream, root: &str, request: &Request) -> bool {
+/// `force_close` announces `Connection: close` on the final response once the
+/// per-connection request cap has been reached.
+fn respond(stream: &mut TcpStream, root: &str, request: &Request, force_close: bool) -> bool {
     let url = match normalize_url_path(request.target.as_str()) {
         Ok(value) => value,
         Err(_) => {
@@ -231,7 +233,7 @@ fn respond(stream: &mut TcpStream, root: &str, request: &Request) -> bool {
     let mime = content_type(path.as_str());
     let date = format_http_date(now_unix());
     let last_modified = format_http_date(modified);
-    let keep = request.keep_alive;
+    let keep = request.keep_alive && !force_close;
 
     let mut inm_present = false;
     let mut not_modified = false;
@@ -410,9 +412,10 @@ fn serve_connection(mut stream: TcpStream, root: String) {
                 break;
             }
             Ok(request) => {
+                let force_close = served >= 1000;
                 let keep = request.keep_alive;
-                let may_continue = respond(&mut stream, root.as_str(), &request);
-                if !may_continue || !keep {
+                let may_continue = respond(&mut stream, root.as_str(), &request, force_close);
+                if !may_continue || !keep || force_close {
                     break;
                 }
             }
