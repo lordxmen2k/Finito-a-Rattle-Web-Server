@@ -1,0 +1,12 @@
+{
+  "fixture": "/work/bench/site/1m.bin",
+  "url_path": "/1m.bin",
+  "bytes": 1048576,
+  "iterations": 11,
+  "ok": 11,
+  "errors": 0,
+  "ttfb_ms_median": 0.2590120129752904,
+  "ttfb_ms_p95": 0.7076580077409744,
+  "total_ms_median": 0.675680028507486,
+  "total_ms_p95": 1.6170510207302868
+}

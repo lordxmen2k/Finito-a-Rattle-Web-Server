@@ -3,27 +3,31 @@
 Measured 2026-12-21 (UTC) in the Docker build container. Raw logs:
 `prototype/results/bench/raw/`; machine-readable summary: `summary.md`;
 harness: `prototype/bench/` (`run_bench.sh`, `fixture.py`, `summarize.py`,
-`sampler.py`, `head_load.py`).
+`sampler.py`, `load_client.c`, `cold_probe.py`, `head_load.py`).
 
-Finito binary measured: `prototype/dist/finito`, 341,216 bytes, sha256
-`26c0fc8f2b691fab3ad5eebb16b22ce9cb96c29743fa18fbef7febd1621fb49b`.
+Finito binary measured: `prototype/dist/finito`, 345,616 bytes, sha256
+`958c61d794c45bfd658fa7cf74522e600350f6b7eae03a37fc59488f23be5e2b`.
 
 ## TL;DR
 
-Finito matches or beats nginx at 1 KiB keep-alive (416,990 vs 399,432 req/s,
-104%) and at c=16 (288,761 vs 270,945), stays within 4–18% of nginx across
-64 KiB–8 MiB (82% / 88% / 96%), and reaches 83% of nginx on `Connection: close`
-(127,217 vs 153,934 req/s), up from 18% before this round. It is ahead of
-lighttpd and Caddy on every keep-alive file-size row (lighttpd leads only at
-c=1), and ahead of Caddy on the Range, conditional and mixed-path workloads
-(on the Python-client HEAD row both lighttpd and Caddy finish ahead), and uses
-roughly 2–4× less RSS than nginx (5.6 vs 21.0 MB at 1 KiB; 6.7 vs 21.9 MB at
-8 MiB). Remaining gaps: c=1000
-concurrency (294k vs 398k req/s, p99 622 ms vs 5.2 ms, 51.3 vs 22.3 MB —
-thread-per-connection versus epoll), a ~89k single-threaded-client ceiling
-visible in the `ab` HTTP/1.0 row and in `wrk -t1` (while `wrk -t4` reaches
-491k), and TLS/HTTP/2, which are out of scope by owner decision: Finito stays
-FFI-free plain HTTP because Rattle's std has no crypto or TLS primitives.
+With the epoll event-loop rewrite, Finito leads nginx on most rows: 1 KiB
+keep-alive at c=100 (516,539 vs 414,953 req/s, 124%), c=16 (308,789 vs
+245,453, 126%) and c=1000 (528,063 vs 417,045, 127%, p99 4.10 ms vs 5.13 ms);
+HEAD 1m and Range on 1m (419,749 vs 378,549 and 490,654 vs 399,147, 111% and
+123%); If-None-Match (528,199 vs 501,533, 105%); single-threaded `ab` HTTP/1.0
+(297,741 vs 294,734, ~101%, up from 88,737) and multi-threaded HTTP/1.0
+(380,461 vs 315,221, 121%). It reaches 90% of nginx on `Connection: close`
+again (140,841 vs 156,603), 94% at 64 KiB keep-alive (220,762 vs 234,899) and
+100% at 8 MiB (3,611 vs 3,621), with RSS of 1.6–19.3 MB vs nginx's 20.6–21.7
+MB. The remaining throughput gap is 1 MiB keep-alive (24,725 vs 31,653, 78%),
+and mixed paths are 96% (135,925 vs 142,011) with a far better p99 (1.46 ms vs
+37.32 ms). Finito is ahead of lighttpd and Caddy on nearly every row
+(lighttpd leads at c=1 and on the 1m cold-cache total). Cold-cache GET
+latency via `posix_fadvise`: Finito has the lowest TTFB (0.05/0.08 ms for
+1m/8m) and the lowest 8m total median (4.51 vs nginx 4.95, lighttpd 4.98,
+Caddy 5.62 ms), though this is a guest page-cache probe, not disk I/O.
+TLS/HTTP/2/HTTP/3 remain out of scope by owner decision: Finito stays FFI-free
+plain HTTP because Rattle's std has no crypto or TLS primitives.
 
 ## Method
 
@@ -44,10 +48,12 @@ Measured workloads:
 - `Connection: close` at `1k.bin`, c=100.
 - Keep-alive concurrency sweep on `1k.bin` at c=1, 16 and 1000 (c=100 is the
   baseline row).
-- `HEAD 1m.bin`: `bench/head_load.py`, a Python multi-process keep-alive HEAD
-  client (4 processes, 100 threaded connections, 5 s, reconnecting when a
-  server closes a keep-alive connection at its request cap). `wrk` cannot parse
+- `HEAD 1m.bin`: compiled `bench/load_client.c` (one pthread and one blocking
+  socket per connection, 100 connections, reconnecting quietly when a server
+  closes a keep-alive connection at its request cap). `wrk` cannot parse
   HEAD responses because it waits for a body that the server correctly omits.
+  `bench/head_load.py` (4-process Python, 100 threaded connections) remains a
+  fallback if `gcc` is unavailable.
 - `Range: bytes=0-1023` on `1m.bin` via a `wrk` Lua script.
 - `If-None-Match` on `1k.bin`: the script uses each server's own ETag, fetched
   with `curl -sI` after startup.
@@ -55,7 +61,16 @@ Measured workloads:
   `/1m.bin`, `/sub/index.html`.
 - HTTP/1.0 keep-alive on `1k.bin` with `ab 2.3 -n 200000 -c 100 -k`; a packet
   capture of `ab` confirmed it sends `GET ... HTTP/1.0` with
+  `Connection: Keep-Alive`. A second HTTP/1.0 keep-alive row uses the
+  multi-threaded `bench/load_client.c` with `GET ... HTTP/1.0` and
   `Connection: Keep-Alive`.
+- Cold-cache GET latency on `1m.bin` and `8m.bin`: `bench/cold_probe.py`
+  evicts the target file's clean page-cache pages with
+  `os.posix_fadvise(POSIX_FADV_DONTNEED)` before each fresh-connection request
+  (11 iterations), verifies status 200 and exact body size, and records median
+  and p95 time to first byte and time to last byte. This is the strongest
+  eviction available in the container (`/proc/sys/vm/drop_caches` is not
+  writable); directory/inode caches and other files stay cached.
 
 **CPU and RSS.** `bench/sampler.py` samples the server's process tree every
 100 ms through `/proc` (`utime+stime` and `VmRSS`, summing descendants so
@@ -76,7 +91,7 @@ throughput.
 
 | Server | Version | Configuration notes |
 |---|---|---|
-| Finito | build `26c0fc8f…` | defaults: bounded worker pool (1024 workers, 512-job queue, ≤4 acceptors, excess idle workers exit after 2 s), reused per-worker buffers, `writev` for bodies ≤64 KiB and `sendfile` for larger bodies, 1000 requests/connection (final response announces `Connection: close`), 10 s read / 30 s write timeout, graceful `SIGINT`/`SIGTERM`/`SIGHUP` shutdown |
+| Finito | build `958c61d7…` | defaults: epoll event loops (`min(available_parallelism, 8)`, 4 in this container) with nonblocking sockets and a shared nonblocking listener registered with `EPOLLEXCLUSIVE`; ≤4096 connections/loop; per-connection input/output buffers reused across keep-alive/pipelining; bodies ≤64 KiB written with the head in one buffered write, larger bodies sent with `sendfile` (`EPOLLOUT` on `EAGAIN`); precompressed `.br`/`.gz` sidecars supported (not exercised by these clients, which send no `Accept-Encoding`); 1000 requests/connection (final response announces `Connection: close`); 10 s read / 30 s write deadlines swept every 100 ms; graceful `SIGINT`/`SIGTERM`/`SIGHUP` shutdown |
 | nginx | 1.24.0 (Ubuntu) | 4 worker processes, `sendfile on`, `tcp_nopush on`, `tcp_nodelay on`, `keepalive_timeout 65`, `keepalive_requests 1000`, `access_log off`, HTTP/1.1 |
 | lighttpd | 1.4.74 (Ubuntu) | single process/event loop, `server.max-keep-alive-requests 1000`, `mod_indexfile` only, no access logging |
 | Caddy | 2.11.9 | `file_server`, `admin off`, `auto_https off`, plain HTTP (HTTP/2 and HTTP/3 skipped by Caddy without TLS), `GOMAXPROCS=4` |
@@ -84,26 +99,25 @@ throughput.
 All four servers serve the same directory with stock, minimal configs chosen
 for clarity; no server was tuned for the test.
 
-**Bug found and fixed while benchmarking (first round).** The first smoke run
-showed wrk `socket read` errors on Finito keep-alive runs. Diagnosis: at the
-1000-request connection cap the server closed the socket without announcing
-`Connection: close` on the final response, so clients tried to reuse a closed
-connection. Fixed in `prototype/finito/src/main.rt`; covered by an integration
-test (`1000-request connection cap`). That 2026-12-21 morning run (the numbers
-in the previous revision of this file) also showed the structural gaps that
-the first four items below address: thread-per-connection, no `sendfile`/`writev`,
-single accept loop, and fresh header allocations per request.
+**Changes in this round (event loop and harness).** Finito was rewritten from
+the bounded worker-thread pool to epoll event loops with nonblocking sockets
+(see `CAPABILITIES.md` #1): 4 loops in this container share the listener via
+`EPOLLEXCLUSIVE`, each connection is a Reading/Writing state machine with
+10 s/30 s deadlines, and per-loop scratch buffers plus per-connection
+input/output buffers are reused. Precompressed `.br`/`.gz` sidecar negotiation
+was added in `finito_core` and the server (unit test
+`parses_accept_encodings`; 30 new integration checks, 139 total). The harness
+gained `bench/load_client.c` for HEAD and HTTP/1.0 keep-alive (the previous
+Python HEAD client and single-threaded `ab` were client-limited) and
+`bench/cold_probe.py` for cold-cache latency using `posix_fadvise`.
 
-**Bug found and fixed while benchmarking (this round).** The first short pass
-of the new pool harness showed Finito's RSS staying at 113.8 MB after the
-c=1000 sweep, and workers over-spawning under `Connection: close` churn:
-workers were never trimmed, every worker preallocated a 64 KiB body buffer, and
-the acceptor did not count already-spawning workers when deciding to grow. Fixed
-by growing the body buffer lazily to the largest body a worker serves, counting
-spawning workers in the pool state, keeping at most 32 idle workers and timing
-out idle workers after 2 s. After a 1000-connection 1k.bin load in the fixed
-binary, Finito's RSS was 9.9 MB and settled to 2.8 MB with 5 threads (main + 4
-acceptors) after 4 s. The tables below use the fixed binary.
+**Earlier rounds.** The first benchmark round fixed the 1000-request cap
+close signalling (`Connection: close` on the final response; integration test
+`1000-request connection cap`). The worker-pool round added `sendfile`/`writev`,
+multiple acceptors, reused buffers, graceful shutdown, and fixed RSS
+over-retention and worker over-spawning (body buffer grown lazily, spawning
+counted, ≤32 idle workers, 2 s idle timeout). Those changes are superseded by
+the event-loop implementation above but remain in the git history and tests.
 
 ## Results
 
@@ -111,155 +125,207 @@ acceptors) after 4 s. The tables below use the fixed binary.
 
 | Server | 1 KiB | 64 KiB | 1 MiB | 8 MiB |
 |---|---:|---:|---:|---:|
-| **Finito** | **416,990** (104%) | **193,946** (82%) | **23,205** (88%) | **3,390** (96%) |
-| nginx | 399,432 (100%) | 235,391 (100%) | 26,464 (100%) | 3,534 (100%) |
-| lighttpd | 142,362 (36%) | 102,322 (43%) | 14,199 (54%) | 2,075 (59%) |
-| Caddy | 83,762 (21%) | 46,338 (20%) | 6,085 (23%) | 799 (23%) |
+| **Finito** | **516,539** (124%) | 220,762 (94%) | 24,725 (78%) | 3,611 (100%) |
+| nginx | 414,953 (100%) | 234,899 (100%) | 31,653 (100%) | 3,621 (100%) |
+| lighttpd | 155,094 (37%) | 104,154 (44%) | 15,256 (48%) | 2,146 (59%) |
+| Caddy | 88,726 (21%) | 50,107 (21%) | 6,244 (20%) | 770 (21%) |
 
-Percentages are relative to nginx on the same file. Transfer rate ranges from
-520.95 MB/s (Finito, 1 KiB) to 26.50 GB/s (Finito, 8 MiB); at 8 MiB Finito
-streams 26.50 GB/s vs nginx's 27.61 GB/s with the same CPU (~0.96 cores).
+Percentages are relative to nginx on the same file. Transfer rates: Finito
+656.65 MB/s (1 KiB), 13.54 GB/s (64 KiB), 24.15 GB/s (1 MiB) and 28.23 GB/s
+(8 MiB); at 8 MiB nginx reaches 28.29 GB/s with lower CPU (0.75 vs 0.90
+cores), while Finito uses less RSS (9.0 vs 21.7 MB).
 
 Detail per cell (p50 / p99 latency, CPU cores, peak RSS, socket errors):
 
 | File | Server | req/s | p50 | p99 | CPU | Peak RSS | Socket errors |
 |---|---|---:|---:|---:|---:|---:|---|
-| 1k.bin | Finito | 416,990 | 193 µs | 1.18 ms | 3.92 | 5.6 MB | none |
-| 1k.bin | nginx | 399,432 | 233 µs | 751 µs | 3.96 | 21.0 MB | none |
-| 1k.bin | lighttpd | 142,362 | 668 µs | 1.36 ms | 0.99 | 3.0 MB | timeout 98 |
-| 1k.bin | Caddy | 83,762 | 1.08 ms | 6.89 ms | 3.75 | 60.7 MB | timeout 21 |
-| 64k.bin | Finito | 193,946 | 421 µs | 1.93 ms | 3.91 | 12.7 MB | timeout 83 |
-| 64k.bin | nginx | 235,391 | 136 µs | 43.66 ms | 3.38 | 21.0 MB | none |
-| 64k.bin | lighttpd | 102,322 | 940 µs | 1.65 ms | 0.99 | 3.1 MB | none |
-| 64k.bin | Caddy | 46,338 | 1.99 ms | 13.42 ms | 3.64 | 68.5 MB | none |
-| 1m.bin | Finito | 23,205 | 2.12 ms | 4.80 ms | 2.32 | 5.5 MB | none |
-| 1m.bin | nginx | 26,464 | 2.33 ms | 8.34 ms | 3.36 | 21.0 MB | none |
-| 1m.bin | lighttpd | 14,199 | 7.09 ms | 8.71 ms | 0.99 | 3.1 MB | none |
-| 1m.bin | Caddy | 6,085 | 17.78 ms | 104.74 ms | 3.58 | 72.5 MB | timeout 2 |
-| 8m.bin | Finito | 3,390 | 15.38 ms | 60.37 ms | 0.96 | 6.7 MB | none |
-| 8m.bin | nginx | 3,534 | 15.16 ms | 52.70 ms | 0.95 | 21.9 MB | none |
-| 8m.bin | lighttpd | 2,075 | 49.09 ms | 60.82 ms | 0.99 | 3.1 MB | none |
-| 8m.bin | Caddy | 799 | 114.57 ms | 442.31 ms | 3.58 | 76.7 MB | none |
+| 1k.bin | Finito | 516,539 | 166 µs | 591 µs | 3.96 | 1.6 MB | none |
+| 1k.bin | nginx | 414,953 | 228 µs | 627 µs | 3.96 | 20.6 MB | none |
+| 1k.bin | lighttpd | 155,094 | 616 µs | 1.28 ms | 0.99 | 3.2 MB | timeout 97 |
+| 1k.bin | Caddy | 88,726 | 1.04 ms | 6.48 ms | 3.73 | 60.4 MB | timeout 56 |
+| 64k.bin | Finito | 220,762 | 367 µs | 1.32 ms | 3.96 | 10.7 MB | none |
+| 64k.bin | nginx | 234,899 | 139 µs | 43.74 ms | 3.36 | 20.6 MB | timeout 15 |
+| 64k.bin | lighttpd | 104,154 | 930 µs | 1.77 ms | 0.99 | 3.2 MB | timeout 96 |
+| 64k.bin | Caddy | 50,107 | 1.84 ms | 11.73 ms | 3.62 | 69.9 MB | none |
+| 1m.bin | Finito | 24,725 | 2.11 ms | 5.17 ms | 2.10 | 8.9 MB | none |
+| 1m.bin | nginx | 31,653 | 1.62 ms | 3.45 ms | 1.44 | 20.6 MB | none |
+| 1m.bin | lighttpd | 15,256 | 6.51 ms | 9.29 ms | 0.99 | 3.2 MB | none |
+| 1m.bin | Caddy | 6,244 | 17.32 ms | 100.75 ms | 3.60 | 72.6 MB | timeout 1 |
+| 8m.bin | Finito | 3,611 | 19.06 ms | 52.13 ms | 0.90 | 9.0 MB | none |
+| 8m.bin | nginx | 3,621 | 13.63 ms | 59.17 ms | 0.75 | 21.7 MB | none |
+| 8m.bin | lighttpd | 2,146 | 47.71 ms | 60.03 ms | 0.99 | 3.2 MB | none |
+| 8m.bin | Caddy | 770 | 118.64 ms | 456.36 ms | 3.58 | 78.4 MB | none |
 
 ### `Connection: close` (1k.bin, c=100, median of 3 runs)
 
 | Server | req/s | % nginx | p50 | p99 | CPU | Peak RSS | Socket errors |
 |---|---:|---:|---:|---:|---:|---:|---|
-| **Finito** | **127,217** | **83%** | 389 µs | 14.48 ms | 3.42 | 10.0 MB | none |
-| nginx | 153,934 | 100% | 285 µs | 1.11 ms | 3.08 | 22.2 MB | timeout 20 |
-| lighttpd | 80,935 | 53% | 1.17 ms | 1.79 ms | 0.99 | 3.8 MB | timeout 17 |
-| Caddy | 56,785 | 37% | 1.45 ms | 5.66 ms | 3.66 | 60.6 MB | none |
+| **Finito** | **140,841** | **90%** | 281 µs | 1.03 ms | 2.87 | 9.1 MB | timeout 63 |
+| nginx | 156,603 | 100% | 269 µs | 1.04 ms | 3.02 | 21.6 MB | timeout 55 |
+| lighttpd | 83,161 | 53% | 1.13 ms | 1.84 ms | 0.99 | 3.9 MB | none |
+| Caddy | 54,338 | 35% | 1.49 ms | 6.09 ms | 3.64 | 61.1 MB | none |
 
 ### Concurrency sweep (keep-alive, 1k.bin, median req/s)
 
 | Server | c=1 | c=16 | c=100 | c=1000 |
 |---|---:|---:|---:|---:|
-| **Finito** | **29,584** | **288,761** | **416,990** | 294,210 |
-| nginx | 27,046 | 270,945 | 399,432 | 397,531 |
-| lighttpd | 31,357 | 121,711 | 142,362 | 83,536 |
-| Caddy | 14,170 | 81,110 | 83,762 | 79,642 |
+| **Finito** | 28,049 | **308,789** | **516,539** | **528,063** |
+| nginx | 27,163 | 245,453 | 414,953 | 417,045 |
+| lighttpd | **30,624** | 121,168 | 155,094 | 97,406 |
+| Caddy | 14,602 | 81,543 | 88,726 | 79,448 |
 
-Finito at c=1000 kept p99 latency at 621.97 ms with 51.3 MB RSS and 201 sparse
-wrk timeouts, against nginx's 5.18 ms, 22.3 MB and none: 1000 threads competing
-for 4 pinned cores is the visible cost of the thread-per-connection model.
+At c=1000 Finito holds p99 at 4.10 ms with 19.3 MB RSS and no wrk timeouts,
+against nginx's 5.13 ms, 21.6 MB and no timeouts: epoll loops removed the
+previous thread-per-connection cost (294k req/s, 622 ms p99, 51.3 MB). At c=1
+lighttpd is slightly ahead (30,624 vs 28,049 req/s, both ~0.47 CPU cores) with
+lower RSS (3.6 vs 9.9 MB).
 
-### Additional workloads (wrk 4 threads, c=100, median req/s)
+### Additional workloads (wrk 4 threads c=100 except HEAD, median req/s)
 
-| Server | HEAD 1m (Python client) | Range 0-1023 on 1m | If-None-Match on 1k | Mixed paths |
+| Server | HEAD 1m (`load_client`) | Range 0-1023 on 1m | If-None-Match on 1k | Mixed paths |
 |---|---:|---:|---:|---:|
-| **Finito** | 78,510 | **393,343** | 416,083 | 127,589 |
-| nginx | 83,478 | 391,092 | 489,143 | 134,925 |
-| lighttpd | 104,240 | 140,448 | 159,615 | 52,177 |
-| Caddy | 84,121 | 79,898 | 98,201 | 24,151 |
+| **Finito** | **419,749** | **490,654** | **528,199** | 135,925 |
+| nginx | 378,549 | 399,147 | 501,533 | 142,011 |
+| lighttpd | 86,984 | 149,688 | 168,496 | 55,326 |
+| Caddy | 89,376 | 78,088 | 98,660 | 23,528 |
 
-Percentage of nginx: HEAD 94%, Range 101%, If-None-Match 85%, mixed 95%.
-`HEAD` uses `bench/head_load.py` (a Python client, so the absolute rates are
-client-limited; lighttpd's leading 104k hits the same client ceiling). The
-other three columns are `wrk` with Lua scripts and are directly comparable to
-the keep-alive rows; sparse wrk timeouts again appear on all servers (Finito:
-Range 77, mixed 30; nginx: Range 100, If-None-Match 94; etc., preserved in raw
-logs).
+Percentage of nginx: HEAD 111%, Range 123%, If-None-Match 105%, mixed 96%.
+`HEAD` uses the compiled multi-threaded `bench/load_client.c` on 100
+connections (blocking socket per thread; no latency percentiles); the other
+three columns are `wrk` with Lua scripts. Sparse wrk timeouts again appear and
+are preserved in raw logs (Finito: Range 99, If-None-Match 89, mixed none;
+nginx: Range 94, mixed 61). On mixed paths nginx's p99 is 37.32 ms with 61
+timeouts against Finito's 1.46 ms and none.
 
 ### HTTP/1.0 keep-alive via `ab` (1k.bin, c=100, 200,000 requests, median of 3 runs)
 
 | Server | Median req/s | Runs (req/s) | CPU | Peak RSS | Failed requests |
 |---|---:|---|---:|---:|---:|
-| Finito | 88,737 | 88,922 / 88,435 / 88,737 | 0.96 | 5.9 MB | 0 |
-| nginx | 281,765 | 269,406 / 295,585 / 281,765 | 1.68 | 22.2 MB | 0 |
-| lighttpd | 293,086 | 268,924 / 295,622 / 293,086 | 0.85 | 3.5 MB | 0 |
-| Caddy | 93,201 | 93,201 / 92,495 / 93,544 | 3.61 | 62.5 MB | 0 |
+| **Finito** | 297,741 | 307,830 / 297,741 / 288,485 | 1.48 | 9.8 MB | 0 |
+| nginx | 294,734 | 260,138 / 298,559 / 294,734 | 1.62 | 21.6 MB | 0 |
+| lighttpd | 298,735 | 298,735 / 303,825 / 296,459 | 0.82 | 3.6 MB | 0 |
+| Caddy | 95,341 | 96,109 / 95,341 / 94,058 | 3.54 | 63.3 MB | 0 |
 
-`ab` is single-threaded, and the Finito row shows the same ~90k ceiling as
-`wrk -t1 -c100` (88,757 req/s) while `wrk -t4 -c100` on the same binary reaches
-490,690 req/s (measured in the follow-up probe, client at 100% CPU in the
-single-thread cases, Finito at roughly one core). Against nginx, `wrk -t1 -c100`
-reaches 247,972 req/s. Caddy also sits at 93k under `ab`. The row therefore
-measures a single-client-thread / thread-per-connection interaction, not a
-server CPU ceiling; the `wrk -t4` keep-alive rows above are the comparable
-throughput figures.
+`ab` is single-threaded and now tops out near 295–299k req/s for Finito,
+nginx and lighttpd (all three run 1.4–1.6 cores or less), so this row is still
+client-limited rather than a server ceiling, but Finito's old ~89k single-thread
+wakeup ceiling is gone: the event loop reaches parity with nginx here. Caddy
+sits at 95k.
+
+### HTTP/1.0 keep-alive via multi-threaded `load_client` (1k.bin, c=100, median req/s)
+
+| Server | Median req/s | Runs (req/s) | CPU | Peak RSS | Socket errors |
+|---|---:|---|---:|---:|---|
+| **Finito** | **380,461** | 379,056 / 385,506 / 380,461 | 3.83 | 9.9 MB | none |
+| nginx | 315,221 | 315,221 / 313,445 / 317,709 | 3.82 | 21.6 MB | none |
+| lighttpd | 85,378 | 85,378 / 86,222 / 83,447 | 0.96 | 3.6 MB | none |
+| Caddy | 76,681 | 76,681 / 75,035 / 77,087 | 3.59 | 64.4 MB | none |
+
+### Cold-cache GET latency (`posix_fadvise` eviction before each request)
+
+| Server | File | Size | Median TTFB | Median total | p95 total | OK/iterations |
+|---|---|---:|---:|---:|---:|---:|
+| Finito | 1m.bin | 1.0 MiB | 0.05 ms | 0.66 ms | 1.47 ms | 11/11 |
+| Finito | 8m.bin | 8.0 MiB | 0.08 ms | 4.51 ms | 5.91 ms | 11/11 |
+| nginx | 1m.bin | 1.0 MiB | 0.26 ms | 0.68 ms | 1.62 ms | 11/11 |
+| nginx | 8m.bin | 8.0 MiB | 0.52 ms | 4.95 ms | 7.85 ms | 11/11 |
+| lighttpd | 1m.bin | 1.0 MiB | 0.09 ms | 0.45 ms | 1.62 ms | 11/11 |
+| lighttpd | 8m.bin | 8.0 MiB | 0.52 ms | 4.98 ms | 5.25 ms | 11/11 |
+| Caddy | 1m.bin | 1.0 MiB | 0.51 ms | 1.59 ms | 2.57 ms | 11/11 |
+| Caddy | 8m.bin | 8.0 MiB | 0.65 ms | 5.62 ms | 7.98 ms | 11/11 |
+
+Each iteration opens a fresh connection (`Connection: close`), verifies status
+200 and the exact body size, and needs a new accept and response. Finito has
+the lowest TTFB on both files and the lowest 8 MiB total; lighttpd is fastest
+on the 1 MiB total. Total times near memory-copy speed (8 MiB in ~4.5–5.6 ms,
+roughly 1.5–1.9 GB/s) mean the eviction is not producing disk-bound reads; see
+Limitations.
 
 ## What the numbers say
 
-- **1 KiB keep-alive is at nginx parity.** Finito is 4% above nginx at c=100
-  (416,990 vs 399,432) and 7% above at c=16; at c=100 its p99 is slightly worse
-  (1.18 ms vs 751 µs) while RSS is about a quarter (5.6 MB vs 21.0 MB). The
-  `writev` head+body path and reused per-worker
-  buffers removed the allocation/copy overhead that limited the previous build
-  to 65% of nginx.
-- **Large bodies are close to nginx.** 64 KiB is the only keep-alive file-size
-  row where nginx has a clear lead (235k vs 194k, 82%), and there nginx's p99 is much worse
-  (43.66 ms vs 1.93 ms). At 1 MiB Finito is 88% and at 8 MiB 96%, with nearly
-  identical CPU use and transfer rate (26.50 vs 27.61 GB/s) and far lower RSS
-  (6.7 vs 21.9 MB) because `sendfile` keeps file data out of user buffers.
-- **`Connection: close` is now 83% of nginx** (127,217 vs 153,934), up from 18%
-  in the previous revision: worker reuse and bounded growth removed the
-  thread-create/join cost, and the 1000-connection smoke run showed RSS falling
-  back to 2.8 MB / 5 threads after idle.
-- **Concurrency is the remaining performance gap.** Finito wins at c=1 and
-  c=16, is at parity at c=100, and loses at c=1000 (294k vs 398k, 74%) with a
-  120× worse p99 (622 ms vs 5.2 ms) and 2.3× nginx's RSS. The limit is the
-  thread-per-connection model (one 512 KiB-stack worker per active connection,
-  capped at 1024) against nginx's four epoll workers.
-- **Conditional and range responses are near parity**: single-range and
-  `If-None-Match` throughput track the small-file path (101% and 85% of nginx
-  respectively); the mixed-path workload is 95% of nginx despite `1m.bin`
-  responses.
-- **The `ab` HTTP/1.0 row is a client ceiling, not a server limit.** Finito is
-  at 89k with `ab` and `wrk -t1` while its server runs at ~1 core; `wrk -t4`
-  on the same binary reaches 491k. Finito's thread-per-connection wakeups make
-  a single client thread spend ~3× more kernel time per request than against
-  nginx; the structural fix is an event-driven connection loop, which Rattle's
-  safe std does not currently expose (blocking sockets only).
-- **Across all rows**, lighttpd stays single-core (~1 core) and wins only at
-  c=1 and on the Python-client HEAD row; Caddy is last on most rows with the
-  highest RSS (55–102 MB) and CPU. Finito keeps the lowest RSS of the four at
-  every keep-alive file-size row except lighttpd.
+- **1 KiB keep-alive now leads nginx clearly.** Finito reaches 516,539 req/s
+  vs nginx's 414,953 (124%) at c=100 with p99 591 µs vs 627 µs and 1.6 MB vs
+  20.6 MB RSS; both saturate their 4 pinned cores (~3.96). The event loop
+  (`EPOLLEXCLUSIVE` shared listener, per-connection state machines, reused
+  buffers) raised the previous 416,990 row by ~24% while leaving lighttpd and
+  Caddy far behind (37% and 21% of nginx).
+- **Concurrency is no longer a gap.** At c=1000 Finito reaches 528,063 vs
+  nginx's 417,045 (127%) with lower p99 (4.10 vs 5.13 ms), lower RSS (19.3 vs
+  21.6 MB) and no timeouts; at c=16 it is 308,789 vs 245,453 (126%). The old
+  thread-per-connection row (294k req/s, p99 622 ms, 51.3 MB) is gone.
+  lighttpd still leads c=1 narrowly (30,624 vs 28,049).
+- **Large bodies: 64 KiB and 8 MiB are close, 1 MiB is the one real deficit.**
+  64 KiB is 94% of nginx (220,762 vs 234,899) with much better p99 (1.32 ms vs
+  43.74 ms). At 1 MiB Finito is 78% (24,725 vs 31,653, 24.15 vs 30.92 GB/s)
+  using 2.10 vs 1.44 CPU cores; this is the only keep-alive file-size row with
+  a clear throughput gap. At 8 MiB Finito matches nginx (3,611 vs 3,621 req/s,
+  28.23 vs 28.29 GB/s) with lower p99 (52.13 vs 59.17 ms) and far lower RSS
+  (9.0 vs 21.7 MB) because `sendfile` keeps file data out of user buffers.
+- **`Connection: close` recovered to 90% of nginx** (140,841 vs 156,603), up
+  from 127,217 (83%) in the worker-pool revision: accept from the event loop
+  avoids per-connection thread hand-off, and p99 matches nginx (1.03 vs
+  1.04 ms) though throughput is 10% lower.
+- **Single-threaded client ceiling is gone.** Under `ab` Finito reaches 297,741
+  vs nginx's 294,734 (was 88,737); under multi-threaded HTTP/1.0 `load_client`
+  it reaches 380,461 vs nginx's 315,221 (121%). `ab` itself saturates near
+  295–299k for Finito/nginx/lighttpd, so the row is client-limited, but the
+  server no longer drags it down (Finito uses 1.48 cores vs nginx 1.62).
+- **Additional workloads mostly lead nginx**: Range 123% (490,654 vs 399,147),
+  If-None-Match 105% (528,199 vs 501,533), HEAD 111% (419,749 vs 378,549 via
+  the compiled `load_client.c`). Mixed paths are 96% (135,925 vs 142,011) with
+  p99 1.46 ms vs 37.32 ms (nginx had 61 wrk timeouts, Finito none).
+- **Cold-cache probe**: Finito has the lowest TTFB on both files (0.05/0.08 ms
+  vs nginx 0.26/0.52, lighttpd 0.09/0.52, Caddy 0.51/0.65) and the lowest
+  8 MiB total median (4.51 ms vs nginx 4.95, lighttpd 4.98, Caddy 5.62);
+  lighttpd leads the 1 MiB total (0.45 vs Finito 0.66 ms). All 11/11
+  iterations returned 200 with exact sizes.
+- **Across all rows**, lighttpd stays single-core (~1 core) and wins only c=1,
+  the 1m cold total and (with nginx) the client-limited `ab` row; Caddy is
+  last on most rows with the highest RSS (55–105 MB) and CPU. Finito keeps
+  the lowest RSS of the four on every keep-alive throughput row except
+  lighttpd's 3.2–3.6 MB.
 - **Not measured / not implemented**: TLS, HTTP/2 and HTTP/3 (out of scope by
   the 2026-12-21 decision: Finito stays FFI-free plain HTTP/1.1; Rattle's std
-  has no crypto/TLS primitives — see `CAPABILITIES.md` #10), compression,
-  cold-cache/disk-bound serving, and multi-host network tests. All numbers
-  here are loopback, warm-file, single-container measurements on WSL2; treat
-  them as relative CPU/protocol comparisons, not production capacity numbers.
+  has no crypto/TLS primitives — see `CAPABILITIES.md` #10), dynamic
+  compression, compression sidecar throughput, true disk-bound serving and
+  multi-host network tests. All numbers here are loopback, single-container
+  measurements on WSL2; treat them as relative CPU/protocol comparisons, not
+  production capacity numbers.
 
 ## Limitations (read before quoting these numbers)
 
 - Loopback inside one container on WSL2; not a physical NIC, not a multi-host
   test, no NUMA or network-stack effects, and WSL2 adds scheduling noise
   (visible in sparse `wrk` 2 s timeout counts preserved in the tables and raw
-  logs). Every server was measured under the same conditions and pinning.
-- Warm page cache for four files up to 8 MiB. Large-file streaming is now
-  measured, but there is still no cold-cache or disk-bound test: the container
-  has 31 GiB of RAM and `/proc/sys/vm/drop_caches` is not writable inside it.
-- Workloads now include a concurrency sweep (c=1/16/1000 on 1 KiB), HEAD,
-  Range, conditional (304), mixed paths and HTTP/1.0. The HEAD rows use a
-  Python client (client-limited ceiling, comparative only); the HTTP/1.0 rows
-  use single-threaded `ab` (also client-limited). They are not directly
-  comparable to the `wrk` request rates.
-- No TLS, HTTP/2, HTTP/3 or compression rows: Finito does not implement them.
-  The owner decided on 2026-12-21 that Finito stays FFI-free plain HTTP;
-  Rattle's standard library exposes no crypto/TLS primitives (`CAPABILITIES.md`
-  #10). HTTP/2 over cleartext would need HPACK and multiplexing logic not
-  present in the std library; browser-facing HTTP/2 needs TLS anyway.
+  logs, e.g. Finito Range 99, If-None-Match 89, close 63). Every server was
+  measured under the same conditions and pinning.
+- Warm page cache for the `wrk` rows (four files up to 8 MiB pre-read into
+  memory). The new cold probe evicts only the probed file's clean page-cache
+  pages with `os.posix_fadvise(POSIX_FADV_DONTNEED)`; `/proc/sys/vm/drop_caches`
+  is not writable in the container, directory/inode caches and other files
+  stay cached, and the WSL2 host may retain pages. The measured totals
+  (8 MiB in ~4.5–5.6 ms, ~1.5–1.9 GB/s) are memory-speed, not disk-speed, so
+  these rows are a best-effort guest page-cache probe, **not** a disk or
+  storage benchmark. Each cold probe uses 11 fresh-connection iterations, so
+  TTFB includes TCP connect and only median/p95 are reported.
+- Workloads include a concurrency sweep (c=1/16/1000 on 1 KiB), HEAD, Range,
+  conditional (304), mixed paths, `ab` HTTP/1.0 and a second multi-threaded
+  HTTP/1.0 row. HEAD and the second HTTP/1.0 row use `bench/load_client.c`
+  (one blocking socket and pthread per connection; no latency percentiles;
+  simpler than wrk, so absolute rates are lower than the `wrk` keep-alive
+  rows on 1 KiB: 380k vs 517k). `ab` is single-threaded and saturates near
+  ~298k req/s for Finito, nginx and lighttpd, so its row is comparative only.
+  `bench/head_load.py` remains a fallback and was not used in the recorded run.
+- No TLS, HTTP/2, or HTTP/3 rows: Finito does not implement them by owner
+  decision (2026-12-21, FFI-free plain HTTP). Rattle's standard library exposes
+  no crypto/TLS primitives (`CAPABILITIES.md` #10); HTTP/2 over cleartext would
+  need HPACK and multiplexing state not present in std.
+- Precompressed `.br`/`.gz` sidecars are implemented and covered by unit and
+  integration tests, but there is no compression benchmark row: the benchmark
+  clients send no `Accept-Encoding` and no sidecar fixtures are in the
+  benchmark site. Dynamic compression remains unimplemented (std has no
+  deflate/brotli/zstd primitives), so real-world bytes-on-wire comparisons are
+  absent.
 - Pinned versions (nginx 1.24.0 Ubuntu, Caddy 2.11.9, lighttpd 1.4.74) with
   minimal configs. Different builds, tuning, kernels, or hardware can change
   the ranking; nginx upstream releases after 1.24 may perform differently.
@@ -271,26 +337,36 @@ throughput figures.
 
 ## What would move Finito's numbers
 
-The first four items from the previous revision are implemented and
-re-measured above (bounded pool/graceful shutdown, `sendfile` + `writev`,
-multiple accept threads, reused buffers). TLS and HTTP/2 are out of scope by
-the 2026-12-21 decision (`CAPABILITIES.md` #10: FFI-free plain HTTP). Remaining
-levers, in rough order of expected impact and tied to the gaps in
-`CAPABILITIES.md`:
+Implemented and re-measured since the previous revision: epoll event loops
+with nonblocking sockets and an `EPOLLEXCLUSIVE` shared listener (#1 and #2
+below in the old list), `sendfile` body streaming, per-loop/per-connection
+buffer reuse, graceful shutdown, precompressed `.br`/`.gz` sidecars (part of
+#3), and the harness additions (`load_client.c` for HEAD/HTTP1.0 and
+`cold_probe.py`). TLS/HTTP2/3 remain out of scope by the 2026-12-21 decision
+(`CAPABILITIES.md` #10). Remaining levers, ordered by expected impact:
 
-1. **Event-driven I/O or a non-blocking connection loop** — the c=1000 row
-   shows the cost of thread-per-active-connection (scheduling, stacks and
-   per-worker buffers) versus nginx's epoll; it also governs memory at high
-   concurrency. Rattle's safe std currently exposes blocking sockets only.
-2. **`SO_REUSEPORT` accept scaling** — Finito currently shares one listener
-   across up to 4 accept threads via `TcpListener::try_clone`; the safe std
-   does not expose `SO_REUSEPORT`, which would let each acceptor own a queue.
-3. **Compression and precompressed sidecars** — changes bytes on the wire and
-   real-world throughput; the std library has no deflate/brotli/zstd primitives.
-4. **Configuration, logging, metrics and packaging** — needed for a deployable
-   origin and for measuring production behaviour rather than defaults.
-5. **Cold-cache and bare-metal multi-host benchmarks** — to replace the
-   loopback/WSL2 methodology limits with disk- and network-bound measurements.
+1. **Close the 1 MiB keep-alive gap (78% of nginx).** It is the only
+   throughput row with a clear deficit (24,725 vs 31,653 req/s, 2.10 vs 1.44
+   CPU cores), while 8 MiB is at parity. Profiling the `sendfile` path across
+   the 64 KiB buffered threshold and per-connection `EPOLLOUT` wakeups at
+   ~1 MiB is the next step; a larger buffered path or fewer wakeups may help.
+2. **Configuration file, validated CLI, logging and metrics.** Still the
+   largest deployability gap (`CAPABILITIES.md` P0 #3 and #4): roots, limits,
+   timeouts, index/MIME/cache headers, access/error logs, counters and
+   `/metrics`.
+3. **Dynamic compression and a compression benchmark row.** Precompressed
+   sidecars exist and are tested, but the std library has no
+   deflate/brotli/zstd primitives, and no benchmark client exercises
+   `Accept-Encoding` or reports wire bytes. Add sidecar fixtures and an
+   `Accept-Encoding` row to quantify the bytes saved.
+4. **True cold-cache and bare-metal multi-host benchmarks.** Replace the
+   best-effort `posix_fadvise` probe with a root `drop_caches` or cold-volume
+   test on bare-metal Linux, and run a second host across a real NIC to
+   measure network-bound behaviour.
+5. **`SO_REUSEPORT` per-loop listeners (optional).** Rattle std exposes
+   `setsockopt_reuseport`, but the shared listener with `EPOLLEXCLUSIVE`
+   already leads or matches nginx at 4 loops; only worth testing if higher
+   core counts or loop counts show accept contention.
 
 Each change should be re-measured with the same harness (`bash prototype/bench/run_bench.sh`
 inside the container after syncing the new binary to `/work/bench/bin/finito`).

@@ -1,0 +1,12 @@
+{
+  "fixture": "/work/bench/site/8m.bin",
+  "url_path": "/8m.bin",
+  "bytes": 8388608,
+  "iterations": 11,
+  "ok": 11,
+  "errors": 0,
+  "ttfb_ms_median": 0.5228059890214354,
+  "ttfb_ms_p95": 0.58364900178276,
+  "total_ms_median": 4.980783007340506,
+  "total_ms_p95": 5.245042993919924
+}

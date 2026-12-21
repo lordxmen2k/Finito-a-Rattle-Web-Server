@@ -25,6 +25,8 @@ BIG_SIZE = 200000
 BIG = bytes((index * 37 + 11) % 256 for index in range(BIG_SIZE))
 BOUNDARY = bytes((index * 13 + 7) % 256 for index in range(65536))
 BOUNDARY_PLUS = bytes((index * 13 + 7) % 256 for index in range(65537))
+GZIP_SIDECAR = b"\x1f\x8b\x08\x00fake-gzip-representation-bytes"
+BR_SIDECAR = b"fake-brotli-representation-bytes"
 
 
 def free_port():
@@ -57,6 +59,17 @@ def make_root(base):
     write("big.bin", BIG)
     write("boundary.bin", BOUNDARY)
     write("boundary_plus.bin", BOUNDARY_PLUS)
+    # Precompressed sidecars: the test client never decodes them, it only checks
+    # negotiation, headers, ETag/Range/HEAD behavior and that bodies match the sidecar.
+    write("data.txt.gz", GZIP_SIDECAR)
+    write("data.txt.br", BR_SIDECAR)
+    write("gzip-only.txt", b"plain\n")
+    write("gzip-only.txt.gz", GZIP_SIDECAR)
+    outside_gz = os.path.join(base, "outside-sidecar.gz")
+    with open(outside_gz, "wb") as handle:
+        handle.write(b"outside sidecar\n")
+    os.symlink(outside_gz, os.path.join(root, "linked.txt.gz"))
+    write("linked.txt", b"linked plain\n")
 
     outside = os.path.join(base, "outside.txt")
     with open(outside, "wb") as handle:
@@ -309,7 +322,7 @@ def run_tests(binary):
             status, _, body = client.read_response()
             check(status == 200 and body == EXPECTED_DATA, "keep-alive after big body")
             client.close()
-            print("PASS large bodies (writev and sendfile paths)")
+            print("PASS large bodies (buffered and sendfile paths)")
 
             status, headers, _ = request(port, "/missing")
             check(status == 404, f"missing file {status}")
@@ -359,6 +372,74 @@ def run_tests(binary):
             # Double-encoded traversal must be a literal filename, which does not exist.
             status, _, _ = send(port, b"GET /%252e%252e/etc/passwd HTTP/1.1\r\nHost: x\r\n\r\n")
             check(status == 404, f"double-encoded traversal should miss: {status}")
+
+            # Precompressed sidecar negotiation: br preferred when both allowed, gzip
+            # fallback when only gzip exists, q=0 exclusion, identity without header,
+            # sidecar metadata (length/etag), HEAD, Range, conditional and symlink refusal.
+            status, headers, body = request(port, "/data.txt", "Accept-Encoding: gzip, br\r\n")
+            check(status == 200 and body == BR_SIDECAR, "br sidecar body")
+            check(headers.get("content-encoding") == "br", "br content-encoding")
+            check(headers.get("vary") == "Accept-Encoding", "vary header on br")
+            check(headers.get("content-type") == "text/plain; charset=utf-8", "br keeps type")
+            check(headers.get("content-length") == str(len(BR_SIDECAR)), "br content-length")
+            br_etag = headers.get("etag")
+
+            status, headers, body = request(port, "/data.txt", "Accept-Encoding: gzip, br;q=0.5\r\n")
+            check(status == 200 and body == GZIP_SIDECAR, "gzip preferred by q-value")
+            check(headers.get("content-encoding") == "gzip", "gzip content-encoding")
+
+            status, headers, body = request(port, "/data.txt", "Accept-Encoding: gzip\r\n")
+            check(status == 200 and body == GZIP_SIDECAR, "gzip sidecar body")
+            check(headers.get("content-encoding") == "gzip", "gzip encoding header")
+
+            status, headers, body = request(port, "/data.txt", "Accept-Encoding: br;q=0, gzip\r\n")
+            check(status == 200 and body == GZIP_SIDECAR, "excluded br falls back to gzip")
+
+            status, headers, body = request(port, "/data.txt", "Accept-Encoding: br;q=0, gzip;q=0\r\n")
+            check(status == 200 and body == EXPECTED_DATA, "q=0 serves identity")
+            check("content-encoding" not in headers, "identity has no content-encoding")
+            check(headers.get("vary") == "Accept-Encoding", "vary header on identity")
+
+            status, headers, body = request(port, "/data.txt")
+            check(status == 200 and body == EXPECTED_DATA, "no header serves identity")
+            check("content-encoding" not in headers, "no header has no content-encoding")
+
+            status, headers, body = request(port, "/gzip-only.txt", "Accept-Encoding: br, gzip\r\n")
+            check(status == 200 and body == GZIP_SIDECAR, "missing br falls back to gzip")
+            check(headers.get("content-encoding") == "gzip", "fallback gzip content-encoding")
+
+            status, headers, body = request(port, "/gzip-only.txt", "Accept-Encoding: br\r\n")
+            check(status == 200 and body == b"plain\n", "missing requested sidecar serves identity")
+            check("content-encoding" not in headers, "missing sidecar no encoding")
+
+            status, headers, body = request(
+                port, "/data.txt", "Accept-Encoding: br\r\n", method="HEAD", head_only=True
+            )
+            check(status == 200 and body == b"", "HEAD compressed has no body")
+            check(headers.get("content-encoding") == "br", "HEAD compressed encoding")
+            check(headers.get("content-length") == str(len(BR_SIDECAR)), "HEAD compressed length")
+
+            status, headers, body = request(
+                port, "/data.txt", "Accept-Encoding: gzip\r\nRange: bytes=0-5\r\n"
+            )
+            check(status == 206 and body == GZIP_SIDECAR[:6], "range on compressed sidecar")
+            check(
+                headers.get("content-range") == f"bytes 0-5/{len(GZIP_SIDECAR)}",
+                "compressed range",
+            )
+            check(headers.get("content-encoding") == "gzip", "range compressed encoding")
+
+            status, headers, body = request(
+                port, "/data.txt", f"Accept-Encoding: br\r\nIf-None-Match: {br_etag}\r\n"
+            )
+            check(status == 304 and body == b"", "conditional on compressed ETag")
+            check(headers.get("content-encoding") == "br", "304 keeps content-encoding")
+            check(headers.get("vary") == "Accept-Encoding", "304 keeps vary")
+
+            status, headers, body = request(port, "/linked.txt", "Accept-Encoding: gzip\r\n")
+            check(status == 200 and body == b"linked plain\n", "symlink sidecar ignored")
+            check("content-encoding" not in headers, "symlink sidecar no encoding")
+            print("PASS precompressed sidecars (br/gzip negotiation, HEAD, Range, 304)")
 
             big = b"GET / HTTP/1.1\r\nHost: x\r\nX-Big: " + b"a" * 20000 + b"\r\n\r\n"
             status, _, _ = send(port, big)
@@ -432,7 +513,7 @@ def run_tests(binary):
                 ):
                     churn_ok = False
                     break
-            check(churn_ok, "200 sequential new connections reused the worker pool")
+            check(churn_ok, "200 sequential new connections served with keep-alive")
             print("PASS 200 sequential connections")
 
             client = Client(port)

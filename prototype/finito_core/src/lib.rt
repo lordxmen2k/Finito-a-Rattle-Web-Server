@@ -31,6 +31,16 @@ pub struct Request {
     pub if_none_match: Option<String>,
     pub if_modified_since: Option<String>,
     pub range: Option<String>,
+    pub accept_encoding: Option<String>,
+}
+
+/// What a client's `Accept-Encoding` header allows Finito to serve from precompressed
+/// sidecars (`*.br`, `*.gz`). Identity is always served when no sidecar is available.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct EncodingOffer {
+    pub brotli: bool,
+    pub gzip: bool,
+    pub prefer_brotli: bool,
 }
 
 pub struct UrlPath {
@@ -208,6 +218,141 @@ fn has_header_token(value: &[u8], token: &[u8]) -> bool {
     false
 }
 
+fn parse_q_value(value: &[u8]) -> u16 {
+    if value.len() == 0 {
+        return 0;
+    }
+    let mut i = 0;
+    let mut whole: u16 = 0;
+    while i < value.len() && value[i] != b'.' {
+        let c = value[i];
+        if c < b'0' || c > b'9' {
+            return 0;
+        }
+        whole = whole * 10 + (c - b'0') as u16;
+        if whole > 1 {
+            return 0;
+        }
+        i += 1;
+    }
+    let mut frac: u16 = 0;
+    if i < value.len() && value[i] == b'.' {
+        i += 1;
+        let mut scale: u16 = 100;
+        while i < value.len() {
+            let c = value[i];
+            if c < b'0' || c > b'9' {
+                return 0;
+            }
+            if scale > 0 {
+                frac += (c - b'0') as u16 * scale;
+                scale /= 10;
+            }
+            i += 1;
+        }
+    }
+    if i != value.len() {
+        return 0;
+    }
+    if whole == 1 {
+        return 1000;
+    }
+    frac
+}
+
+fn parse_q_parameter(parameters: &[u8]) -> u16 {
+    let mut start = 0;
+    while start <= parameters.len() {
+        let mut end = start;
+        while end < parameters.len() && parameters[end] != b';' {
+            end += 1;
+        }
+        let piece = trim_ows(sub(parameters, start, end));
+        if piece.len() >= 2
+            && (piece[0] == b'q' || piece[0] == b'Q')
+            && piece[1] == b'='
+        {
+            return parse_q_value(trim_ows(sub(piece, 2, piece.len())));
+        }
+        if end == parameters.len() {
+            break;
+        }
+        start = end + 1;
+    }
+    1000
+}
+
+/// Parses an `Accept-Encoding` header into what Finito may serve: brotli, gzip, their
+/// relative preference, and whether the client explicitly excluded them (`q=0`).
+/// Wildcards apply only to codings that were not explicitly listed.
+pub fn parse_accept_encoding(header: &str) -> EncodingOffer {
+    let bytes = header.as_bytes();
+    let mut brotli_seen = false;
+    let mut gzip_seen = false;
+    let mut star_seen = false;
+    let mut brotli_q: u16 = 0;
+    let mut gzip_q: u16 = 0;
+    let mut star_q: u16 = 0;
+    let mut start = 0;
+    while start <= bytes.len() {
+        let mut end = start;
+        while end < bytes.len() && bytes[end] != b',' {
+            end += 1;
+        }
+        let item = trim_ows(sub(bytes, start, end));
+        if item.len() > 0 {
+            let semi = find_byte(item, 0, b';');
+            let token = match semi {
+                Some(pos) => trim_ows(sub(item, 0, pos)),
+                None => item,
+            };
+            let q = match semi {
+                Some(pos) => parse_q_parameter(sub(item, pos + 1, item.len())),
+                None => 1000,
+            };
+            if eq_ascii_ci(token, b"br") {
+                brotli_seen = true;
+                if q > brotli_q {
+                    brotli_q = q;
+                }
+            } else if eq_ascii_ci(token, b"gzip") || eq_ascii_ci(token, b"x-gzip") {
+                gzip_seen = true;
+                if q > gzip_q {
+                    gzip_q = q;
+                }
+            } else if eq_ascii_ci(token, b"*") {
+                star_seen = true;
+                if q > star_q {
+                    star_q = q;
+                }
+            }
+        }
+        if end == bytes.len() {
+            break;
+        }
+        start = end + 1;
+    }
+    let allowed_brotli = if brotli_seen {
+        brotli_q
+    } else if star_seen {
+        star_q
+    } else {
+        0
+    };
+    let allowed_gzip = if gzip_seen {
+        gzip_q
+    } else if star_seen {
+        star_q
+    } else {
+        0
+    };
+    EncodingOffer {
+        brotli: allowed_brotli > 0,
+        gzip: allowed_gzip > 0,
+        prefer_brotli: allowed_brotli >= allowed_gzip,
+    }
+}
+
 fn string_from_bytes(bytes: &[u8]) -> Result<String, ParseError> {
     let mut copy: Vec<u8> = Vec::new();
     let mut i = 0;
@@ -312,6 +457,8 @@ pub fn parse_head(head: &[u8]) -> Result<Request, ParseError> {
     let mut if_none_match: Option<String> = None;
     let mut if_modified_since: Option<String> = None;
     let mut range: Option<String> = None;
+    let mut accept_encoding_seen = false;
+    let mut accept_encoding: Option<String> = None;
 
     loop {
         let crlf = match find_crlf(head, pos) {
@@ -388,6 +535,11 @@ pub fn parse_head(head: &[u8]) -> Result<Request, ParseError> {
                 range = Some(string_from_bytes(value)?);
                 range_seen = true;
             }
+        } else if eq_ascii_ci(name, b"accept-encoding") {
+            if !accept_encoding_seen {
+                accept_encoding = Some(string_from_bytes(value)?);
+                accept_encoding_seen = true;
+            }
         }
     }
 
@@ -412,6 +564,7 @@ pub fn parse_head(head: &[u8]) -> Result<Request, ParseError> {
         if_none_match,
         if_modified_since,
         range,
+        accept_encoding,
     })
 }
 
@@ -993,6 +1146,53 @@ mod tests {
         .unwrap();
         assert!(conditional.if_none_match.is_some());
         assert!(conditional.range.is_some());
+        assert!(conditional.accept_encoding.is_none());
+
+        let encoded = parse_head(
+            b"GET /a HTTP/1.1\r\nHost: x\r\nAccept-Encoding: gzip, br\r\n\r\n",
+        )
+        .unwrap();
+        assert!(encoded.accept_encoding.is_some());
+    }
+
+    #[test]
+    fn parses_accept_encodings() {
+        let none = parse_accept_encoding("");
+        assert!(!none.brotli && !none.gzip);
+
+        let gzip = parse_accept_encoding("gzip");
+        assert!(gzip.gzip && !gzip.brotli && !gzip.prefer_brotli);
+
+        let br = parse_accept_encoding("br");
+        assert!(br.brotli && !br.gzip && br.prefer_brotli);
+
+        let both = parse_accept_encoding("gzip, deflate, br");
+        assert!(both.brotli && both.gzip && both.prefer_brotli);
+
+        let weighted = parse_accept_encoding("br;q=0.5, gzip;q=0.9");
+        assert!(weighted.brotli && weighted.gzip && !weighted.prefer_brotli);
+
+        let tie = parse_accept_encoding("br;q=0.5, gzip;q=0.5");
+        assert!(tie.prefer_brotli);
+
+        let excluded = parse_accept_encoding("br;q=0, gzip");
+        assert!(!excluded.brotli && excluded.gzip);
+
+        let zero = parse_accept_encoding("gzip;q=0");
+        assert!(!zero.gzip);
+
+        let star = parse_accept_encoding("*");
+        assert!(star.brotli && star.gzip && star.prefer_brotli);
+
+        let star_excluded = parse_accept_encoding("gzip;q=0, *");
+        assert!(!star_excluded.gzip && star_excluded.brotli);
+
+        let wildcard_fallback = parse_accept_encoding("br;q=0.2, *;q=0.8");
+        assert!(wildcard_fallback.brotli && wildcard_fallback.gzip);
+        assert!(wildcard_fallback.prefer_brotli == false);
+
+        let identity = parse_accept_encoding("identity");
+        assert!(!identity.brotli && !identity.gzip);
     }
 
     #[test]

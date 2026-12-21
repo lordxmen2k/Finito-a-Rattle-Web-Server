@@ -4,20 +4,22 @@ Finito is a bounded, verified static-origin HTTP/1.1 server written in
 Anthropic's Rattle, built and tested on Linux (x86-64, AVX2) inside Docker.
 
 - **Core library** (`finito_core`): pure request-head parsing, URL path
-  normalization, byte ranges, conditional-request ETag/date handling and MIME
-  mapping. No I/O, no foreign function calls.
+  normalization, byte ranges, conditional-request ETag/date handling,
+  `Accept-Encoding` negotiation and MIME mapping. No I/O, no foreign function
+  calls.
 - **Server binary** (`finito`): an HTTP/1.1 `GET`/`HEAD` file server over
   `std::net`, `std::fs`, `std::io`, `std::sync`, `std::thread` and
-  `std::os::linux::sendfile`: bounded worker pool, multiple acceptor threads,
-  reused per-worker buffers, `writev` for head + small body, `sendfile` for
-  large bodies, and graceful signal-driven shutdown.
+  `std::os::linux::{epoll_*, sendfile}`: epoll event loops with nonblocking
+  sockets, a shared listener with `EPOLLEXCLUSIVE`, per-connection
+  read/write/sendfile state machines and deadlines, precompressed `.br`/`.gz`
+  sidecars, and graceful signal-driven shutdown.
 
 Both crates are `#![dialect(Rust)]`, the Rattle dialect whose memory safety is
 proved automatically, and neither crate declares any `extern` block. The only
-low-level calls (`sendfile`) go through Rattle's own safe standard-library
-wrapper, so the intended claim is the one Rattle can make on its own: no
-undefined behaviour in this code, for the inputs the code admits, with no FFI
-in the data path.
+low-level calls (`epoll_*`, `sendfile`) go through Rattle's own safe
+standard-library wrappers, so the intended claim is the one Rattle can make on
+its own: no undefined behaviour in this code, for the inputs the code admits,
+with no FFI in the data path.
 
 ## Layout
 
@@ -25,11 +27,11 @@ in the data path.
 prototype/
   finito_core/
     BUILD.bazel
-    src/lib.rt          HTTP/1.1 parsing, path policy, ranges, ETags, dates, MIME, unit tests
+    src/lib.rt          HTTP/1.1 parsing, path policy, ranges, ETags, dates, MIME, Accept-Encoding, unit tests
   finito/
     BUILD.bazel
     proofs/Lib.antt     default proof tactic (solves sendfile's offset proof goal)
-    src/main.rt         server: acceptors, worker pool, path containment, sendfile/writev, responses, shutdown
+    src/main.rt         server: epoll loops, connection state machines, path containment, sendfile, sidecars, responses, shutdown
   tests/
     test_finito.py      raw-socket end-to-end suite (Python 3 stdlib only)
   demo/
@@ -40,8 +42,8 @@ prototype/
     verify.log, integration.log   logs from the recorded run
     bench/                        benchmark summary, probe table, raw logs and CPU/RSS samples
   bench/
-    README.md, run_bench.sh, fixture.py, summarize.py, sampler.py, head_load.py,
-    probe.py, configs
+    README.md, run_bench.sh, fixture.py, summarize.py, sampler.py,
+    load_client.c, head_load.py, cold_probe.py, probe.py, configs
   verify.sh             driver: query, build, test, integration, all
   PERFORMANCE.md        method, results and comparison with nginx/Caddy/lighttpd
   CAPABILITIES.md       capability matrix, probe highlights and gap backlog
@@ -90,8 +92,18 @@ Responses
 
 - Every response carries `Server: Finito`; successful ones also carry `Date`,
   `Content-Length`, `Accept-Ranges: bytes`, `ETag`, `Last-Modified`,
-  `Cache-Control: public, max-age=60` and `Connection`.
-- `ETag` is the strong-form `"<length>-<mtime-seconds>"`.
+  `Cache-Control: public, max-age=60`, `Vary: Accept-Encoding` and
+  `Connection`.
+- `Accept-Encoding` negotiation (`br`, `gzip`, q-values, explicit `q=0`
+  exclusions, wildcard fallback): Finito serves a `*.br` or `*.gz` sidecar
+  next to the identity file when present, preferring the higher q-value and
+  falling back between br/gzip and then identity. The selected sidecar's
+  length, mtime/ETag and bytes are used for `Content-Length`, validators,
+  ranges and `HEAD`; `Content-Encoding` is sent for compressed selections.
+  Sidecar symlinks are ignored (identity is served instead). Dynamic
+  compression is not implemented.
+- `ETag` is the strong-form `"<length>-<mtime-seconds>"` of the selected
+  representation.
 - `If-None-Match` (weak comparison, `*`, comma lists) takes precedence over
   `If-Modified-Since`. A match yields `304` with no body, ETag and Last-Modified.
 - `If-Modified-Since` is parsed only as IMF-fixdate; anything unparsable or out
@@ -107,27 +119,31 @@ Responses
 - Errors (`400`, `403`, `404`, `405`, `414`, `416`, `431`, `505`) carry
   `Content-Length: 0` and `Connection: close`, and the connection is closed.
 - Responses are never chunked. Bodies of at most 64 KiB are read into the
-  worker's reusable buffer and written together with the head using
-  `TcpStream::write_vectored` (one write syscall); larger bodies write the head
-  and stream the file with `std::os::linux::sendfile` (1 GiB chunks, `EINTR`
-  retried, fallback to buffered read/write if `sendfile` fails).
+  connection's output buffer after the head and written with one nonblocking
+  write; larger bodies write the head and stream the file with
+  `std::os::linux::sendfile` (1 GiB chunks, `EINTR` retried, `EAGAIN` arms
+  `EPOLLOUT`).
 
 Connection handling
 
-- Bounded worker pool shared by all acceptors: up to 1024 workers, a 512-job
-  queue with back-pressure, lazy growth when queued jobs exceed idle/spawning
-  workers, and excess idle workers exit after 2 s (32 idle workers are kept).
-  Workers reuse `WorkerBuffers` (request buffer, response head, ETag, path
-  strings, lazily grown body buffer) across connections.
-- Up to 4 acceptor threads (bounded by `available_parallelism`) accept on
-  cloned descriptors of the same listener.
-- `TCP_NODELAY` enabled; 10 s read timeout, 30 s write timeout. A failed accept
-  sleeps 10 ms before retrying (unless shutting down).
+- `min(available_parallelism, 8)` epoll event-loop threads (4 in the benchmark
+  container) each own an epoll descriptor, a cloned nonblocking listener and a
+  table of up to 4096 nonblocking connections. The listener is registered with
+  `EPOLLEXCLUSIVE`, so each newly ready connection wakes one loop; accepts are
+  capped at 64 per event for fairness.
+- Each connection is a small state machine (`Reading` / `Writing`): head/body
+  writes resume on partial writes or `EAGAIN` via `EPOLLOUT`, and large bodies
+  continue with nonblocking `sendfile`; per-connection input/output `Vec`s are
+  reused across keep-alive requests and pipelined data. Per-loop scratch
+  buffers hold the path, sidecar path and ETag.
+- `TCP_NODELAY` enabled on accepted sockets; deadlines are 10 s for reading a
+  request and 30 s for writing a response, swept every 100 ms (the epoll wait
+  timeout).
 - Signals `SIGINT`, `SIGTERM` and `SIGHUP` are subscribed before any thread
-  starts. On a signal the server stops accepting, forces subsequent keep-alive
-  responses to announce `Connection: close`, waits up to 2 s for outstanding
-  connections (`outstanding` counts queued plus active), then exits with
-  status 0.
+  starts. On a signal the server stops accepting, closes idle/partial
+  `Reading` connections immediately, lets in-flight responses finish (forcing
+  `Connection: close` on requests processed after the signal), waits up to 2 s
+  for outstanding connections, then exits with status 0.
 - On startup the binary prints `Finito listening on <addr> serving <root>`.
 
 ## What is verified, and what is not
@@ -145,11 +161,12 @@ Not covered by the verdict, and out of scope for this prototype:
 - Protocol correctness, HTTP conformance beyond the tests below, resource
   exhaustion in general (per-IP limits, slow-client/head-of-line attacks,
   header/body hashing), timing side channels, TLS/HTTPS, HTTP/2 or HTTP/3,
-  compression, caching proxy behaviour, logging, configuration, privilege
-  dropping, daemonisation, IPv6 dual-stack, and production hardening in
-  general. TLS/HTTP2/3 are out of scope by owner decision (Finito stays
-  FFI-free plain HTTP); Rattle's standard library exposes no crypto/TLS
-  primitives. See gap #10 in `CAPABILITIES.md`.
+  dynamic (on-the-fly) compression, caching proxy behaviour, logging,
+  configuration, privilege dropping, daemonisation, IPv6 dual-stack, and
+  production hardening in general. TLS/HTTP2/3 are out of scope by owner
+  decision (Finito stays FFI-free plain HTTP); Rattle's standard library
+  exposes no crypto/TLS primitives. See gap #10 in `CAPABILITIES.md`.
+  Precompressed sidecars are supported (see Responses above).
 - The benchmark numbers are loopback prototype measurements on one WSL2 host,
   not production claims; see the limitations in `PERFORMANCE.md`.
 
@@ -222,25 +239,28 @@ cache, 2 s warmup then 3 x 5 s runs, median reported). Full method, tables,
 CPU/RSS samples and caveats: [`PERFORMANCE.md`](PERFORMANCE.md); raw logs in
 `results/bench/raw/`.
 
-- Keep-alive, median requests/sec: **Finito 416,990 (1 KiB, 104% of nginx),
-  193,946 (64 KiB, 82%), 23,205 (1 MiB, 88%) and 3,390 (8 MiB, 96%)**; nginx
-  399,432 / 235,391 / 26,464 / 3,534; lighttpd 142,362 / 102,322 / 14,199 /
-  2,075; Caddy 83,762 / 46,338 / 6,085 / 799. Finito leads nginx at c=1
-  (29,584 vs 27,046) and c=16 (288,761 vs 270,945), is at parity at c=100, and
-  trails at c=1000 (294,210 vs 397,531; p99 622 ms vs 5.2 ms, 51.3 vs 22.3 MB).
-- `Connection: close`, 1 KiB: Finito 127,217 req/s — 83% of nginx (153,934),
-  up from 18% before the worker-pool change; ahead of lighttpd (80,935) and
-  Caddy (56,785).
-- Additional workloads: Range 393,343 (101% of nginx), mixed paths 127,589
-  (95%), If-None-Match 416,083 (85%), Python-client HEAD 78,510 (94%,
-  client-limited). HTTP/1.0 via single-threaded `ab`: Finito 88,737 req/s vs
-  nginx 281,765; the same ~89k ceiling appears with `wrk -t1` while
-  `wrk -t4` reaches 490,690 on the same binary, so that row reflects
-  single-client-thread wakeup behaviour (Finito's server runs at ~1 core), not
-  server capacity. TLS/HTTP/2/HTTP/3 rows do not exist by design: Finito stays
-  FFI-free plain HTTP/1.1 (owner decision; Rattle's std has no crypto/TLS
-  primitives). Results are loopback prototype measurements, not production
-  claims.
+- Keep-alive, median requests/sec at c=100: **Finito 516,539 (1 KiB, 124% of
+  nginx), 220,762 (64 KiB, 94%), 24,725 (1 MiB, 78%) and 3,611 (8 MiB,
+  100%)**; nginx 414,953 / 234,899 / 31,653 / 3,621; lighttpd 155,094 /
+  104,154 / 15,256 / 2,146; Caddy 88,726 / 50,107 / 6,244 / 770. Finito also
+  leads at c=16 (308,789 vs 245,453) and c=1000 (528,063 vs 417,045; p99
+  4.10 ms vs 5.13 ms, 19.3 vs 21.6 MB RSS, no timeouts); lighttpd leads c=1
+  narrowly (30,624 vs 28,049).
+- `Connection: close`, 1 KiB: Finito 140,841 req/s — 90% of nginx (156,603),
+  ahead of lighttpd (83,161) and Caddy (54,338).
+- Additional workloads: Range 490,654 (123% of nginx), If-None-Match 528,199
+  (105%), HEAD 1m 419,749 via compiled `load_client.c` (111%), mixed paths
+  135,925 (96%, p99 1.46 ms vs nginx 37.32 ms). HTTP/1.0 via `ab`: Finito
+  297,741 vs nginx 294,734 (client-limited near ~300k); HTTP/1.0 via
+  multi-threaded `load_client.c`: 380,461 vs 315,221 (121%). Cold-cache GET
+  (`posix_fadvise`, 11 iterations, best-effort guest page cache): lowest TTFB
+  (0.05 ms for 1 MiB, 0.08 ms for 8 MiB) and lowest 8 MiB total median
+  (4.51 ms vs nginx 4.95, lighttpd 4.98, Caddy 5.62 ms). Precompressed
+  `.br`/`.gz` sidecars are implemented and tested but have no benchmark row
+  (clients send no `Accept-Encoding`). TLS/HTTP/2/HTTP/3 rows do not exist by
+  design: Finito stays FFI-free plain HTTP/1.1 (owner decision; Rattle's std
+  has no crypto/TLS primitives). Results are loopback prototype measurements
+  on WSL2, not production claims.
 
 ## Capabilities and gaps
 
@@ -249,45 +269,49 @@ lighttpd across protocols, HTTP semantics, performance model, operations,
 security and integrations, with observed probe results
 (`results/bench/probe.md`) and a prioritised backlog. Headline gaps:
 
-- **Closed (P0 items 1, 2, 5):** bounded worker pool + graceful shutdown,
-  multi-acceptor serving, `sendfile`/`writev` body path, reused per-worker
-  buffers. Still open in P0: configuration file, access/error logging and
-  metrics.
+- **Closed (P0 items 1, 2, 5; precompressed part of P1 #9):** epoll event
+  loops + graceful shutdown, multi-loop shared-listener accepting with
+  `EPOLLEXCLUSIVE`, `sendfile` body path, reused per-loop/per-connection
+  buffers, and `.br`/`.gz` sidecar negotiation. Still open in P0:
+  configuration file, access/error logging and metrics.
 - **P1:** `If-Match` / `If-Unmodified-Since` / `If-Range` / multi-range
   correctness, directory redirect/listing/error pages, configurable MIME and
-  cache headers, compression, IPv6/Unix sockets/virtual hosts. TLS/HTTP2/3 are
-  out of scope by decision: Finito stays FFI-free plain HTTP (see
-  `CAPABILITIES.md` #10).
+  cache headers, dynamic (on-the-fly) compression (std has no compressor),
+  IPv6/Unix sockets/virtual hosts. TLS/HTTP2/3 are out of scope by decision:
+  Finito stays FFI-free plain HTTP (see `CAPABILITIES.md` #10).
 - **Out of scope (recommended):** reverse proxy, FastCGI/CGI, WebDAV, SSI and
   automatic ACME; keeping these out protects the small proved codebase.
 
 ## Tests
 
-- `src/lib.rt` `#[cfg(test)] mod tests` (10 tests): head-end search, path
+- `src/lib.rt` `#[cfg(test)] mod tests` (11 tests): head-end search, path
   normalization, traversal and bad-byte refusal, request parsing (keep-alive,
-  Host, conditionals), bad requests (missing Host, method, version, transfer
-  encoding, content length, obs-fold, duplicate Host, Expect, double space),
-  ranges, ETags (both `&str` and byte-slice matchers), MIME mapping, HTTP date
-  format/parse round-trip, and allocation-free `push_http_date` byte-equality
-  with `format_http_date`.
-- `tests/test_finito.py`: raw-socket end-to-end suite (109 checks) against the
+  Host, conditionals, Accept-Encoding), bad requests (missing Host, method,
+  version, transfer encoding, content length, obs-fold, duplicate Host,
+  Expect, double space), ranges, ETags (both `&str` and byte-slice matchers),
+  Accept-Encoding negotiation (q-values, exclusions, wildcard fallback), MIME
+  mapping, HTTP date format/parse round-trip, and allocation-free
+  `push_http_date` byte-equality with `format_http_date`.
+- `tests/test_finito.py`: raw-socket end-to-end suite (139 checks) against the
   built binary. Covers 200 headers (including `Server: Finito`), query strings,
   directory indexes, MIME, HEAD, ETag 304, If-Modified-Since and precedence,
   ranges (206/416/clamped/suffix/open-ended/multi-range/empty), large bodies
-  through the 64 KiB `writev`/`sendfile` boundary (`boundary.bin` 65536 bytes,
+  through the 64 KiB buffered/`sendfile` boundary (`boundary.bin` 65536 bytes,
   `boundary_plus.bin` 65537 bytes and 200 KB `big.bin` full/range/HEAD/304,
   including a keep-alive sequence of range → full body → small file), 404,
-  symlink refusal, 405 with Allow, a list of malformed and hostile raw requests
-  (Host and version rules, TE/CL/Expect, obs-fold, double space,
+  symlink refusal, 405 with Allow, precompressed `.br`/`.gz` sidecar
+  negotiation (q-values, fallback, exclusion, HEAD, Range, conditional 304,
+  symlink sidecar ignored), a list of malformed and hostile raw requests (Host
+  and version rules, TE/CL/Expect, obs-fold, double space,
   raw/encoded/double-encoded/`%2f` traversal, NUL, non-ASCII, relative and
   absolute-form targets, bad escapes), oversized head 431, keep-alive reuse,
   the 1000-request connection cap (`Connection: close` on the 1000th response
   followed by EOF), HTTP/1.0 keep-alive, `Connection: close` EOF, 200
-  sequential new connections (worker reuse and cleanup), a pipelined batch of
-  8 requests over one connection, 40 concurrent connections, and graceful
-  shutdown (`SIGTERM`: exit 0 within 5 s, idle keep-alive connection closed,
-  empty stderr). The client keeps a per-connection receive buffer, so pipelined
-  responses are parsed deterministically regardless of TCP segmentation.
+  sequential new connections, a pipelined batch of 8 requests over one
+  connection, 40 concurrent connections, and graceful shutdown (`SIGTERM`:
+  exit 0 within 5 s, idle keep-alive connection closed, empty stderr). The
+  client keeps a per-connection receive buffer, so pipelined responses are
+  parsed deterministically regardless of TCP segmentation.
 
 ## Results
 
@@ -311,17 +335,17 @@ Recorded from the actual runs on 2026-12-21 (UTC) in the Docker container
 |---|---|---|
 | `bazel query "//prototype/..."` | 21 targets listed | - |
 | `bazel build //prototype/finito_core:finito_core` | up to date; `.theorem` artifacts present (proved) | 0.18 s |
-| `bazel build //prototype/finito:finito` | up to date (verdict checked when built from the current sources) | 0.14 s |
-| `bazel test --test_output=all //prototype/finito_core:finito_core_test` | `PASSED`; `10 passed, 0 failed` | cached (0.16 s) |
-| `python3 prototype/tests/test_finito.py <binary>` | `ALL 109 CHECKS PASSED` (exit 0) | 2.2 s |
+| `bazel build //prototype/finito:finito` | up to date (verdict checked when built from the current sources) | 0.15 s |
+| `bazel test --test_output=all //prototype/finito_core:finito_core_test` | `PASSED`; `11 passed, 0 failed` | cached (0.17 s) |
+| `python3 prototype/tests/test_finito.py <binary>` | `ALL 139 CHECKS PASSED` (exit 0) | ~2 s |
 
 The recorded run rebuilt nothing because the binary was already up to date
-from the `sendfile`/worker-pool changes (that rebuild ran the theorem and
-verdict checks successfully). Logs: `results/verify.log` and
+from the event-loop/sidecar changes (that rebuild ran the theorem and verdict
+checks successfully). Logs: `results/verify.log` and
 `results/integration.log`.
 
-Built server binary: `bazel-bin/prototype/finito/finito`, 341,216 bytes, sha256
-`26c0fc8f2b691fab3ad5eebb16b22ce9cb96c29743fa18fbef7febd1621fb49b`.
+Built server binary: `bazel-bin/prototype/finito/finito`, 345,616 bytes, sha256
+`958c61d794c45bfd658fa7cf74522e600350f6b7eae03a37fc59488f23be5e2b`.
 Copies of the binary and run logs are in `prototype/dist/finito`,
 `prototype/results/verify.log` and `prototype/results/integration.log`;
 benchmark outputs are in `prototype/results/bench/`.
@@ -333,13 +357,14 @@ ok finito_core::tests::finds_the_head_end
 ok finito_core::tests::normalizes_paths
 ok finito_core::tests::refuses_traversal_and_bad_bytes
 ok finito_core::tests::parses_request_heads
+ok finito_core::tests::parses_accept_encodings
 ok finito_core::tests::refuses_bad_requests
 ok finito_core::tests::parses_ranges
 ok finito_core::tests::matches_etags
 ok finito_core::tests::pushes_http_dates
 ok finito_core::tests::maps_content_types
 ok finito_core::tests::formats_and_parses_dates
-10 passed, 0 failed
+11 passed, 0 failed
 ```
 
 Integration checks reported by the suite:
@@ -352,10 +377,11 @@ PASS HEAD
 PASS If-None-Match 304
 PASS If-Modified-Since and precedence
 PASS ranges
-PASS large bodies (writev and sendfile paths)
+PASS large bodies (buffered and sendfile paths)
 PASS 404 and symlink refusal
 PASS 405
 PASS malformed and hostile request shapes
+PASS precompressed sidecars (br/gzip negotiation, HEAD, Range, 304)
 PASS header limit 431
 PASS keep-alive reuse
 PASS 1000-request connection cap
@@ -365,15 +391,15 @@ PASS 200 sequential connections
 PASS pipelined requests
 PASS 40 concurrent requests
 PASS graceful shutdown on SIGTERM
-ALL 109 CHECKS PASSED
+ALL 139 CHECKS PASSED
 ```
 
 Manual request against the demo container restarted on the new binary
-(`curl.exe -i http://127.0.0.1:8080/`, 2026-12-21 07:35 UTC):
+(`curl.exe -i http://127.0.0.1:8080/`, 2026-12-21 08:45 UTC):
 
 ```
 HTTP/1.1 200 OK
-Date: Mon, 21 Dec 2026 07:35:05 GMT
+Date: Mon, 21 Dec 2026 08:45:25 GMT
 Server: Finito
 Content-Type: text/html; charset=utf-8
 Content-Length: 249
@@ -381,6 +407,7 @@ Accept-Ranges: bytes
 ETag: "249-1797829139"
 Last-Modified: Mon, 21 Dec 2026 04:58:59 GMT
 Cache-Control: public, max-age=60
+Vary: Accept-Encoding
 Connection: keep-alive
 ```
 
@@ -414,16 +441,19 @@ Finito listening on 0.0.0.0:8080 serving /site
   offset that the default proof search did not discharge by itself;
   `finito/proofs/Lib.antt` selects `Rattle.core.specs.Lemmas.Auto.auto` as the
   default tactic, and the binary's theorem/verdict build passes with it.
-- The first benchmark pass of the new worker pool showed RSS staying at
+- The first benchmark pass of the worker-pool round showed RSS staying at
   113.8 MB after the c=1000 sweep and workers over-spawning under
-  `Connection: close` churn. Fixed by growing the body buffer lazily, counting
-  spawning workers when deciding to grow, keeping at most 32 idle workers and
-  timing out idle workers after 2 s (RSS settled to 2.8 MB / 5 threads after
-  idle). The tables in `PERFORMANCE.md` use the fixed binary.
-- Single-threaded clients (`ab`, `wrk -t1`) top out around 89k req/s against
-  Finito while multi-threaded `wrk -t4` reaches ~491k on the same binary; the
-  `ab` HTTP/1.0 row is documented as that client-side ceiling rather than a
-  server capacity limit (see `PERFORMANCE.md`).
+  `Connection: close` churn. Fixed in that round by growing the body buffer
+  lazily, counting spawning workers when deciding to grow, keeping at most 32
+  idle workers and timing out idle workers after 2 s; the worker pool was then
+  replaced by epoll event loops, which removed the c=1000/p99 gap (528k vs
+  nginx 417k; p99 4.10 vs 5.13 ms) and the old ~89k single-threaded `ab`
+  ceiling (now 297,741 vs nginx 294,734).
+- Precompressed `.br`/`.gz` sidecar negotiation added `Request.accept_encoding`
+  and `parse_accept_encodings` to `finito_core` (unit test) and 30 integration
+  checks (139 total), including q-value precedence, identity fallback, HEAD,
+  Range, 304 and symlink-sidecar refusal. The benchmark clients send no
+  `Accept-Encoding`, so compression throughput is not benchmarked.
 - The verification above is a memory-safety verdict for the two prototype
   crates. It is not a functional-correctness proof, and the limitations in
   "What is verified, and what is not" still apply. The benchmark numbers in

@@ -21,17 +21,19 @@ results:
   proved core library: request-head parsing, path policy, ranges, ETags,
   conditional requests, MIME mapping, unit tests.
 - [`prototype/finito/src/main.rt`](prototype/finito/src/main.rt) — proved
-  server binary: bounded worker pool, multiple acceptors, `GET`/`HEAD` file
-  server with `writev`/`sendfile` body paths and graceful shutdown.
+  server binary: epoll event loops with nonblocking sockets, `EPOLLEXCLUSIVE`
+  shared listener, `GET`/`HEAD` file server with per-connection state machines,
+  `sendfile` for large bodies, `.br`/`.gz` sidecar negotiation and graceful
+  shutdown.
 - [`prototype/finito/proofs/Lib.antt`](prototype/finito/proofs/Lib.antt) —
   default proof tactic file that discharges `sendfile`'s offset proof goal.
 - [`prototype/tests/test_finito.py`](prototype/tests/test_finito.py) — raw-socket
-  end-to-end suite (109 checks).
+  end-to-end suite (139 checks).
 - [`prototype/verify.sh`](prototype/verify.sh) — query, build, unit-test and
   integration driver.
 - [`prototype/dist/finito`](prototype/dist/finito) — verified Linux x86-64
-  binary, 341,216 bytes, sha256
-  `26c0fc8f2b691fab3ad5eebb16b22ce9cb96c29743fa18fbef7febd1621fb49b`.
+  binary, 345,616 bytes, sha256
+  `958c61d794c45bfd658fa7cf74522e600350f6b7eae03a37fc59488f23be5e2b`.
 - [`prototype/results/`](prototype/results/) — logs from the recorded
   verification run (`verify.log`, `integration.log`), plus benchmark summary,
   capability probes, raw load-generator logs and CPU/RSS samples under
@@ -46,21 +48,26 @@ compiler (`build/rattle` sha256 `f33002fb…`):
 
 - `bazel build //prototype/finito_core:finito_core` — succeeded (proved).
 - `bazel build //prototype/finito:finito` — succeeded (verdict check passed).
-- `bazel test //prototype/finito_core:finito_core_test` — `10 passed, 0 failed`.
-- `python3 prototype/tests/test_finito.py <binary>` — `ALL 109 CHECKS PASSED`.
+- `bazel test //prototype/finito_core:finito_core_test` — `11 passed, 0 failed`.
+- `python3 prototype/tests/test_finito.py <binary>` — `ALL 139 CHECKS PASSED`.
 - `bash prototype/verify.sh all` — exit 0.
 
-Performance (loopback, container, 2026-12-21): keep-alive median throughput is
-at or slightly above nginx at 1 KiB (416,990 vs 399,432 req/s, 104%) and within
-4–18% across 64 KiB–8 MiB (82% / 88% / 96%), ahead of lighttpd and Caddy;
-`Connection: close` at 1 KiB is 127,217 req/s (83% of nginx, up from 18%), with
-~2–4× less RSS than nginx on keep-alive rows. Remaining gaps: c=1000
-concurrency (294k vs 398k req/s, p99 622 ms vs 5.2 ms; thread-per-connection vs
-epoll) and a ~89k single-threaded-client ceiling visible under `ab`/`wrk -t1`
-(`wrk -t4` reaches 491k). TLS/HTTP2/3 are out of scope by owner decision:
-Finito stays FFI-free plain HTTP (Rattle's std has no crypto/TLS primitives).
-See [`prototype/PERFORMANCE.md`](prototype/PERFORMANCE.md)
-for method and caveats, and the gap list in
+Performance (loopback, container, 2026-12-21; epoll event-loop build):
+keep-alive median throughput at c=100 is 516,539 req/s at 1 KiB (124% of
+nginx's 414,953), 220,762 at 64 KiB (94%), 24,725 at 1 MiB (78%) and 3,611 at
+8 MiB (100%), ahead of lighttpd and Caddy on those rows. Finito also leads
+nginx at c=16 (308,789 vs 245,453), c=1000 (528,063 vs 417,045; p99 4.10 ms
+vs 5.13 ms), HEAD 1m (419,749 vs 378,549), Range (490,654 vs 399,147),
+If-None-Match (528,199 vs 501,533) and multi-threaded HTTP/1.0 (380,461 vs
+315,221), reaches 90% of nginx on `Connection: close` (140,841 vs 156,603)
+and parity under `ab` (297,741 vs 294,734), with lower RSS on keep-alive rows
+(1.6–19.3 MB vs nginx 20.6–21.7 MB). Remaining throughput gap: 1 MiB
+keep-alive (78%); cold-cache GET via `posix_fadvise` is a best-effort guest
+page-cache probe (Finito lowest TTFB and lowest 8 MiB total median).
+TLS/HTTP2/3 are out of scope by owner decision: Finito stays FFI-free plain
+HTTP (Rattle's std has no crypto/TLS primitives). See
+[`prototype/PERFORMANCE.md`](prototype/PERFORMANCE.md) for method, limitations
+and remaining levers, and the gap list in
 [`prototype/CAPABILITIES.md`](prototype/CAPABILITIES.md).
 
 The verification is a memory-safety verdict for the two prototype crates, not a

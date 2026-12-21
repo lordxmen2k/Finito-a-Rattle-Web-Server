@@ -14,11 +14,13 @@
 #   keep-alive 1k/64k/1m/8m at c=100
 #   Connection: close 1k.bin at c=100
 #   keep-alive concurrency sweep 1k.bin at c=1, 16, 1000 (100 is the baseline row)
-#   HEAD 1m.bin (Python keep-alive client; wrk cannot parse HEAD responses)
+#   HEAD 1m.bin (compiled multi-threaded load_client.c; Python fallback)
 #   Range bytes=0-1023 on 1m.bin
 #   If-None-Match on 1k.bin (uses the server's own ETag, fetched at startup)
 #   mixed paths (hello.txt, 1k, 64k, 1m, sub/index.html)
-#   HTTP/1.0 keep-alive via ab on 1k.bin
+#   HTTP/1.0 keep-alive via single-threaded ab on 1k.bin
+#   HTTP/1.0 keep-alive via compiled multi-threaded load_client.c on 1k.bin
+#   cold-cache GET latency on 1m.bin and 8m.bin (posix_fadvise eviction)
 # Every timed run also records summed CPU time and peak RSS of the server's
 # process tree via sampler.py.
 set -u
@@ -41,6 +43,16 @@ SWEEP_CONNS=(1 16 1000)
 
 mkdir -p "$LOGS" "$RAW"
 rm -f "$RAW"/*.log "$RAW"/*.json "$RAW"/*.txt
+
+LOADER="$BENCH/bin/load_client"
+LOADER_OK=0
+if [ -f "$BENCH/load_client.c" ] && command -v gcc >/dev/null 2>&1; then
+    if gcc -O2 -pthread -o "$LOADER" "$BENCH/load_client.c" > "$LOGS/load_client-build.log" 2>&1; then
+        LOADER_OK=1
+    else
+        echo "load_client build failed; see $LOGS/load_client-build.log" >&2
+    fi
+fi
 
 cat > "$BENCH/range.lua" <<'EOF'
 wrk.method = "GET"
@@ -66,6 +78,11 @@ echo "caddy: $(/opt/caddy/caddy version)"
 echo "wrk: $(wrk --version 2>&1 | head -1)"
 echo "ab: $(ab -V 2>&1 | head -1)"
 echo "python: $(python3 --version)"
+if [ "$LOADER_OK" = "1" ]; then
+    echo "load_client: $(sha256sum "$LOADER")"
+else
+    echo "load_client: unavailable (HEAD uses Python fallback; http10c skipped)"
+fi
 echo "finito: $(sha256sum "$BIN")"
 echo "pinning: server=$SERVER_CPUS client=$CLIENT_CPUS t=$THREADS c=$CONNS warmup=${WARMUP}s duration=${DURATION}s runs=$RUNS ab_requests=$AB_REQUESTS"
 echo
@@ -174,7 +191,13 @@ run_measure() {
     if [ "$label" != "warmup" ]; then
         start_sampler "$RAW/cpu_${base}.json"
     fi
-    if [ "$kind" = "head" ]; then
+    if [ "$kind" = "head" ] && [ "$LOADER_OK" = "1" ]; then
+        taskset -c "$CLIENT_CPUS" "$LOADER" --url "http://127.0.0.1:$port/$file" \
+            --connections "$conns" --seconds "$dur" --method HEAD --version 1.1 > "$out" 2>&1
+    elif [ "$kind" = "http10c" ] && [ "$LOADER_OK" = "1" ]; then
+        taskset -c "$CLIENT_CPUS" "$LOADER" --url "http://127.0.0.1:$port/$file" \
+            --connections "$conns" --seconds "$dur" --method GET --version 1.0 > "$out" 2>&1
+    elif [ "$kind" = "head" ]; then
         taskset -c "$CLIENT_CPUS" python3 "$BENCH/head_load.py" \
             "http://127.0.0.1:$port/$file" "$conns" "$dur" "$THREADS" > "$out" 2>&1
     else
@@ -230,6 +253,13 @@ measure_ab() {
     done
 }
 
+measure_cold() {
+    local name="$1" port="$2" file="$3"
+    local out="$RAW/cold_${name}_${file}.json"
+    python3 "$BENCH/cold_probe.py" "$SITE/$file" "$port" "/$file" 11 "$out" > /dev/null 2>&1 || true
+    echo "  [cold_${name}_${file}] $(grep -E '"total_ms_median"|"ttfb_ms_median"|"ok"|"last_error"' "$out" 2>/dev/null | tr '\n' ' ')"
+}
+
 bench_server() {
     local name="$1" port="$2"
     local file conns
@@ -242,9 +272,14 @@ bench_server() {
     measure_cell "$name" "$port" cond 1k.bin "$CONNS"
     measure_cell "$name" "$port" mix mix "$CONNS"
     measure_ab "$name" "$port"
+    if [ "$LOADER_OK" = "1" ]; then
+        measure_cell "$name" "$port" http10c 1k.bin "$CONNS"
+    fi
     for conns in "${SWEEP_CONNS[@]}"; do
         measure_cell "$name" "$port" "ka${conns}" 1k.bin "$conns"
     done
+    measure_cold "$name" "$port" 1m.bin
+    measure_cold "$name" "$port" 8m.bin
 }
 
 declare -A PORTS=([finito]=9001 [nginx]=9002 [lighttpd]=9003 [caddy]=9004)

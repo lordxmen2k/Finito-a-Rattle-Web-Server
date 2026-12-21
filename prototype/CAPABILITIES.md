@@ -70,10 +70,10 @@ the matrix does not mean the feature was enabled in the benchmark config.
 | Path traversal refused | ✅ 400 (raw and percent-encoded `..`) | ✅ 400 | ✅ 404 (normalized/refused) | ✅ 404 (normalized/refused) |
 | Non-ASCII / UTF-8 paths | ❌ 400 (printable-ASCII policy) | ✅ | ✅ | ✅ |
 | `//` path normalization | ✅ 200 | ✅ 200 | ✅ 200 | ✅ 200 |
-| On-the-fly gzip | ❌ | ✅ | ✅ | ✅ |
+| On-the-fly gzip | ❌ (no compressor in std) | ✅ | ✅ | ✅ |
 | On-the-fly zstd | ❌ | ❌ (third-party module) | ✅ | ✅ |
 | On-the-fly brotli | ❌ | ❌ (third-party module) | ❌ (third-party plugin) | ✅ |
-| Precompressed sidecar files | ❌ | ✅ (`gzip_static`; `.gz`) | ✅ (`precompressed gzip zstd`) | — not evaluated |
+| Precompressed sidecar files | ✅ `.br` / `.gz` via `Accept-Encoding` (q-values, fallback, `Vary`, representation ETag/Length/Range/HEAD/304; sidecar symlinks ignored) | ✅ (`gzip_static`; `.gz`) | ✅ (`precompressed gzip zstd`) | — not evaluated |
 | SSI / server-side templates | ❌ | ✅ (ssi) | ✅ (templates) | ✅ (mod_ssi) |
 | WebDAV | ❌ | ✅ (http_dav_module) | ❌ standard | ❌ (no WebDAV module in package) |
 
@@ -81,13 +81,13 @@ the matrix does not mean the feature was enabled in the benchmark config.
 
 | Capability | Finito | nginx 1.24.0 | Caddy 2.11.9 | lighttpd 1.4.74 |
 |---|---|---|---|---|
-| Event-driven I/O | ❌ bounded worker thread pool (one thread per active connection, idle workers expire) | ✅ epoll | ✅ Go netpoller | ✅ epoll |
-| Zero-copy file transfer (`sendfile`) | ✅ `sendfile` for bodies > 64 KiB; `writev` combines head + body for ≤ 64 KiB | ✅ (sendfile on) | ✅ (Go sendfile path on plain HTTP) | ✅ (linux-sendfile) |
-| Multi-core serving model | ✅ up to 4 acceptor threads on a shared listener + worker pool (1024 workers cap, 512 queued connections) | ✅ worker processes | ✅ goroutines | ⚠️ single event-loop process |
-| Bounded worker/connection pool | ✅ 1024 workers, 512-job queue, excess idle workers exit after 2 s (32 kept) | ✅ | ✅ | ✅ (max connections) |
-| Preallocated response buffers | ✅ per-worker reused request/head/ETag buffers; body buffer grows lazily to the file size used | ✅ | ✅ | ✅ |
-| Measured keep-alive throughput vs nginx | See `PERFORMANCE.md` (now at or above nginx at 1 KiB, c=16/100; close behind at 64 KiB–8 MiB) | 100% (baseline) | far below | far below |
-| Measured `Connection: close` throughput vs nginx | See `PERFORMANCE.md` (worker reuse, no thread create/join per connection) | 100% (baseline) | below | below |
+| Event-driven I/O | ✅ epoll event loops with nonblocking sockets; per-connection read/write/sendfile state machine and deadlines | ✅ epoll | ✅ Go netpoller | ✅ epoll |
+| Zero-copy file transfer (`sendfile`) | ✅ `sendfile` for bodies > 64 KiB; head + ≤ 64 KiB body written together in one contiguous buffer write | ✅ (sendfile on) | ✅ (Go sendfile path on plain HTTP) | ✅ (linux-sendfile) |
+| Multi-core serving model | ✅ up to `min(available_parallelism, 8)` epoll loops (4 in the benchmark container) sharing one nonblocking listener via `EPOLLEXCLUSIVE`; accept batches bounded for fairness | ✅ worker processes | ✅ goroutines | ⚠️ single event-loop process |
+| Bounded connection count / timeouts | ✅ ≤4096 connections per loop (16k at 4 loops), 100 ms epoll timeout, 10 s read / 30 s write deadlines, idle/partial connections closed on shutdown | ✅ | ✅ | ✅ (max connections) |
+| Preallocated response buffers | ✅ per-loop reusable Scratch strings/ETag; per-connection input/output `Vec`s reused across keep-alive requests and pipelining | ✅ | ✅ | ✅ |
+| Measured keep-alive throughput vs nginx | See `PERFORMANCE.md`: above nginx at 1 KiB (124%), c=16 (126%), c=1000 (127%), HEAD (111%), Range (123%) and If-None-Match (105%); 94% at 64 KiB, 78% at 1 MiB, 100% at 8 MiB | 100% (baseline) | far below | far below |
+| Measured `Connection: close` throughput vs nginx | See `PERFORMANCE.md`: 140,841 vs 156,603 req/s (90%), event-loop accept and writes | 100% (baseline) | below | below |
 
 See [`PERFORMANCE.md`](PERFORMANCE.md) for method, tables and caveats.
 
@@ -172,26 +172,32 @@ server. Status of every item is currently **open** unless noted.
 ### P0 — required for a credible deployment
 
 1. **Connection handling and graceful lifecycle.** ✅ **Closed (2026-12-21).**
-   - Bounded worker pool: 1024 workers max, 512-job queue with back-pressure,
-     lazy growth up to the cap, excess idle workers exit after 2 s (32 kept),
-     and workers reuse their request/response buffers across connections.
-   - Up to 4 acceptor threads share the listener (`TcpListener::try_clone`);
-     `SO_REUSEPORT` is not exposed by Rattle's safe std.
-   - `SIGTERM`, `SIGINT` and `SIGHUP` are subscribed before any thread starts;
-     shutdown stops accepting, marks keep-alive responses `Connection: close`,
-     drains outstanding connections for up to 2 s, then exits 0.
-   - Evidence: integration suite (`graceful shutdown on SIGTERM`, 200
-     sequential new connections, 40 concurrent requests) and `PERFORMANCE.md`
-     (`Connection: close` improved from 18% of nginx to 83%; RSS settled to
-     2.8 MB with 5 threads after a 1000-connection burst).
+   - Event-driven rewrite: `min(available_parallelism, 8)` epoll loops
+     (4 in the benchmark container) own nonblocking sockets; each loop shares
+     a cloned nonblocking listener registered with `EPOLLEXCLUSIVE`, accepts
+     in bounded batches, and drives per-connection Reading/Writing state
+     machines (head/body write, then `sendfile` with `EPOLLOUT` on `EAGAIN`).
+   - Connection limits: 4096 per loop; idle/partial Reading connections are
+     closed on shutdown, in-flight responses finish, and `SIGTERM`/`SIGINT`/
+     `SIGHUP` produce exit 0 within the 2 s drain window. Timeouts are a 10 s
+     read deadline and 30 s write deadline swept every 100 ms.
+   - `TcpListener::set_nonblocking`, `epoll_create1`, `epoll_wait`,
+     `epoll_ctl_{add,del,mod}` and `setsockopt_reuseport` are exposed by
+     Rattle's safe std. Finito uses the shared listener with `EPOLLEXCLUSIVE`
+     rather than one `SO_REUSEPORT` socket per loop; the measured c=1000 and
+     `Connection: close` rows in `PERFORMANCE.md` show this already matches or
+     beats nginx, so separate pre-bind listeners were not needed.
+   - Evidence: integration suite (`graceful shutdown on SIGTERM`, 1000-request
+     connection cap, HTTP/1.0 keep-alive, 200 sequential new connections, 40
+     concurrent requests, 8-request pipelining) and `PERFORMANCE.md`.
 2. **Body fast path: `sendfile`/`splice`/`io_uring` or at least `writev`.** ✅
    **Closed (2026-12-21).**
-   - Bodies ≤ 64 KiB are read into the worker's reusable buffer and sent with
-     `TcpStream::write_vectored` in one syscall together with the head.
+   - Bodies ≤ 64 KiB are assembled into the connection's output buffer (head
+     followed by file bytes) and written with one nonblocking write; partial
+     writes resume on `EPOLLOUT`.
    - Bodies > 64 KiB write the head then stream the file with
-     `std::os::linux::sendfile` (chunked at 1 GiB, EINTR retried, read/write
-     fallback if the syscall fails). `splice`/`io_uring` are not exposed as
-     safe std APIs.
+     `std::os::linux::sendfile` (chunked at 1 GiB, `EINTR` retried, `EAGAIN`
+     arms `EPOLLOUT`). `splice`/`io_uring` are not exposed as safe std APIs.
    - Evidence: integration tests at the 64 KiB boundary (`boundary.bin` 65536
      bytes, `boundary_plus.bin` 65537 bytes, 200 KB `big.bin` full/range/HEAD)
      and the 1 MiB / 8 MiB rows in `PERFORMANCE.md`.
@@ -207,13 +213,13 @@ server. Status of every item is currently **open** unless noted.
      this.
 5. **Preallocated response buffer / fewer allocations.** ✅ **Closed
    (2026-12-21).**
-   - Response head, ETag, reusable relative-path/path strings and the request
-     buffer live in a per-worker `WorkerBuffers`; dates are appended by
+   - Reusable relative-path/path/sidecar strings and ETag live in a per-loop
+     `Scratch`; each connection reuses its request input and response output
+     `Vec`s across keep-alive requests and pipelining. Dates are appended by
      `push_http_date` and integers by `push_u64` with no `String`/`format!`
      allocation, and the ETag is matched as bytes (`etag_matches_bytes`).
-   - The body buffer grows lazily to the largest body that worker has served
-     (instead of a fixed 64 KiB per worker), which keeps idle/small-file
-     workers small.
+   - Response bodies ≤ 64 KiB reuse the connection output buffer; larger
+     bodies are not buffered in user space (`sendfile`).
    - Evidence: unit test `pushes_http_dates` (byte-identical to the formatting
      function for 7 epochs), integration checks, and the 1 KiB keep-alive rows
      in `PERFORMANCE.md`.
@@ -235,10 +241,19 @@ server. Status of every item is currently **open** unless noted.
      opt-in for root-confined symlinks while keeping deny-by-default.
    - *Why:* `Cache-Control: public, max-age=60` is hard-coded; operators need
      control for HTML vs hashed assets.
-9. **Compression and precompressed assets.**
-   - Start with precompressed `.gz` sidecars (no runtime dependency), then
-     dynamic gzip; zstd/brotli later. Enable per content type.
-   - *Why:* all three references compress; static assets are the main use case.
+9. **Compression and precompressed assets.** ⚠️ **Precompressed sidecars
+   closed (2026-12-21); dynamic compression open.**
+   - `Accept-Encoding` parsing accepts `br`/`gzip` with q-values, explicit
+     exclusions (`q=0`), and wildcard fallback. Finito serves `.br`/`.gz`
+     sidecars next to the identity file when present (preferring the higher
+     q-value, falling back between br/gzip and then identity), with
+     `Vary: Accept-Encoding`, sidecar `Content-Length`/ETag/Last-Modified, and
+     full support for HEAD, ranges and conditional 304. Sidecar symlinks are
+     ignored.
+   - Dynamic gzip/zstd/brotli remains open: Rattle's std exposes no compressor
+     (no deflate, brotli or zstd primitives). Evidence: unit test
+     `parses_accept_encodings` and 30 integration checks added in
+     `prototype/tests/test_finito.py` (139 checks total).
 10. **TLS / HTTPS and HTTP/2 — out of scope by decision (2026-12-21).**
     - Owner decision: Finito stays **FFI-free plain HTTP**; TLS and the
       HTTP/2/HTTP/3 support that depends on it will not be implemented.
@@ -293,10 +308,10 @@ FFI-free data path.
 
 | Area | Finito today | Compared with the three references |
 |---|---|---|
-| HTTP/1.1 static serving | Strong: strict parsing, keep-alive, pipelining, conditional GET, single ranges | Core matches; missing `If-Match`/`If-Unmodified-Since`/`If-Range`/multi-range |
-| Path safety | Strongest: ASCII-only, symlink deny, traversal 400 | Stricter than all; less flexible than nginx's configurable symlink policy |
-| Performance (plain HTTP/1.1 keep-alive) | See `PERFORMANCE.md`: 104% of nginx at 1 KiB (c=100), 82–96% across 64 KiB–8 MiB, ahead of lighttpd/Caddy on those size rows; lowest RSS except lighttpd | Remaining gaps: c=1000 concurrency (74% of nginx, p99 622 ms) and single-threaded-client ceiling (~89k with ab/`wrk -t1`) |
-| Performance (`Connection: close`) | 83% of nginx (worker reuse removed thread create/join per connection); ahead of lighttpd and Caddy | Still behind nginx's event loop |
+| HTTP/1.1 static serving | Strong: strict parsing, keep-alive, pipelining, conditional GET, single ranges, precompressed `.br`/`.gz` sidecars | Core matches; missing `If-Match`/`If-Unmodified-Since`/`If-Range`/multi-range and dynamic compression |
+| Path safety | Strongest: ASCII-only, symlink deny (including sidecars), traversal 400 | Stricter than all; less flexible than nginx's configurable symlink policy |
+| Performance (plain HTTP/1.1 keep-alive) | Event-driven epoll loops; see `PERFORMANCE.md` for the full updated tables | See `PERFORMANCE.md`: leads nginx at 1 KiB, c=16/100/1000, HEAD, Range, If-None-Match; 94% at 64 KiB, 78% at 1 MiB (only clear throughput gap), 100% at 8 MiB; operations gaps remain |
+| Performance (`Connection: close`) | Event-driven accept/write; 140,841 req/s (90% of nginx) | See `PERFORMANCE.md` |
 | Protocols beyond HTTP/1.1 | None by design: plain HTTP/1.1, FFI-free (TLS/HTTP2/3 out of scope, #10) | nginx/Caddy/lighttpd all have TLS; nginx/lighttpd HTTP/2; Caddy HTTP/3 |
 | Operations | Graceful SIGTERM/SIGINT/SIGHUP shutdown; stdout startup line, CLI args only | No config file, logs, reload, metrics, privilege drop, or packaging |
 | Assurance | Unique: formal memory-safety verdict, no FFI | No reference has a machine-checked safety proof |

@@ -8,224 +8,249 @@ caddy: v2.11.9 h1:bhZtcRKQOq0fuLvEgCdPYvUxXyGn9kzjG4lh2332DTE=
 wrk: wrk debian/4.1.0-4build2 [epoll] Copyright (C) 2012 Will Glozer
 ab: This is ApacheBench, Version 2.3 <$Revision: 1903618 $>
 python: Python 3.12.3
-finito: 26c0fc8f2b691fab3ad5eebb16b22ce9cb96c29743fa18fbef7febd1621fb49b  /work/bench/bin/finito
+load_client: bc77d48cc32bad315d045bb3d9f318546087c199fd92a4dc479fb7d9b7e0f04b  /work/bench/bin/load_client
+finito: 958c61d794c45bfd658fa7cf74522e600350f6b7eae03a37fc59488f23be5e2b  /work/bench/bin/finito
 pinning: server=0-3 client=4-7 t=4 c=100 warmup=2s duration=5s runs=3 ab_requests=200000
 
 == server: finito ==
-  conditional ETag for finito: "1024-1797837049"
-  [finito_ka_1k.bin_warmup]   Socket errors: connect 0, read 0, write 0, timeout 95 Requests/sec: 517873.03 
-  [finito_ka_1k.bin_run1] Requests/sec: 416989.98 
-  [finito_ka_1k.bin_run2] Requests/sec: 419241.05 
-  [finito_ka_1k.bin_run3] Requests/sec: 413105.06 
-  [finito_ka_64k.bin_warmup] Requests/sec: 208613.69 
-  [finito_ka_64k.bin_run1] Requests/sec: 199853.53 
-  [finito_ka_64k.bin_run2] Requests/sec: 193371.98 
-  [finito_ka_64k.bin_run3]   Socket errors: connect 0, read 0, write 0, timeout 83 Requests/sec: 193946.46 
-  [finito_ka_1m.bin_warmup] Requests/sec:  23492.24 
-  [finito_ka_1m.bin_run1] Requests/sec:  23204.91 
-  [finito_ka_1m.bin_run2] Requests/sec:  23366.20 
-  [finito_ka_1m.bin_run3] Requests/sec:  22646.75 
-  [finito_ka_8m.bin_warmup] Requests/sec:   3308.88 
-  [finito_ka_8m.bin_run1] Requests/sec:   3227.27 
-  [finito_ka_8m.bin_run2] Requests/sec:   3389.51 
-  [finito_ka_8m.bin_run3] Requests/sec:   3409.50 
-  [finito_close_1k.bin_warmup] Requests/sec: 128213.98 
-  [finito_close_1k.bin_run1] Requests/sec: 124774.28 
-  [finito_close_1k.bin_run2] Requests/sec: 130671.15 
-  [finito_close_1k.bin_run3] Requests/sec: 127217.44 
-  [finito_head_1m.bin_warmup] Requests/sec: 78512.53 Socket errors: connect 0, read 0, write 0, timeout 0 
-  [finito_head_1m.bin_run1] Requests/sec: 80251.10 Socket errors: connect 0, read 0, write 0, timeout 0 
-  [finito_head_1m.bin_run2] Requests/sec: 78510.32 Socket errors: connect 0, read 0, write 0, timeout 0 
-  [finito_head_1m.bin_run3] Requests/sec: 73692.99 Socket errors: connect 0, read 0, write 0, timeout 0 
-  [finito_range_1m.bin_warmup] Requests/sec: 401879.67 
-  [finito_range_1m.bin_run1] Requests/sec: 379913.15 
-  [finito_range_1m.bin_run2] Requests/sec: 393343.14 
-  [finito_range_1m.bin_run3]   Socket errors: connect 0, read 0, write 0, timeout 77 Requests/sec: 393712.53 
-  [finito_cond_1k.bin_warmup] Requests/sec: 414366.09 
-  [finito_cond_1k.bin_run1] Requests/sec: 427044.73 
-  [finito_cond_1k.bin_run2] Requests/sec: 412005.61 
-  [finito_cond_1k.bin_run3] Requests/sec: 416083.14 
-  [finito_mix_mix_warmup] Requests/sec: 127770.78 
-  [finito_mix_mix_run1] Requests/sec: 122214.15 
-  [finito_mix_mix_run2]   Socket errors: connect 0, read 0, write 0, timeout 30 Requests/sec: 127589.02 
-  [finito_mix_mix_run3] Requests/sec: 127772.12 
-  [finito_http10_1k.bin_warmup] Failed requests:        0 Requests per second:    89327.19 [#/sec] (mean) 
-  [finito_http10_1k.bin_run1] Failed requests:        0 Requests per second:    88921.73 [#/sec] (mean) 
-  [finito_http10_1k.bin_run2] Failed requests:        0 Requests per second:    88434.73 [#/sec] (mean) 
-  [finito_http10_1k.bin_run3] Failed requests:        0 Requests per second:    88736.81 [#/sec] (mean) 
-  [finito_ka1_1k.bin_warmup] Requests/sec:  29980.27 
-  [finito_ka1_1k.bin_run1] Requests/sec:  29584.11 
-  [finito_ka1_1k.bin_run2] Requests/sec:  30225.06 
-  [finito_ka1_1k.bin_run3]   Socket errors: connect 0, read 0, write 0, timeout 1 Requests/sec:  29255.39 
-  [finito_ka16_1k.bin_warmup] Requests/sec: 309167.05 
-  [finito_ka16_1k.bin_run1] Requests/sec: 288761.00 
-  [finito_ka16_1k.bin_run2] Requests/sec: 277581.85 
-  [finito_ka16_1k.bin_run3] Requests/sec: 290003.53 
-  [finito_ka1000_1k.bin_warmup] Requests/sec: 323746.47 
-  [finito_ka1000_1k.bin_run1] Requests/sec: 294210.27 
-  [finito_ka1000_1k.bin_run2]   Socket errors: connect 0, read 0, write 0, timeout 199 Requests/sec: 288664.34 
-  [finito_ka1000_1k.bin_run3]   Socket errors: connect 0, read 0, write 0, timeout 2 Requests/sec: 310803.10 
+  conditional ETag for finito: "1024-1797841533"
+  [finito_ka_1k.bin_warmup] Requests/sec: 619155.46 
+  [finito_ka_1k.bin_run1] Requests/sec: 576472.76 
+  [finito_ka_1k.bin_run2] Requests/sec: 502004.85 
+  [finito_ka_1k.bin_run3] Requests/sec: 516539.01 
+  [finito_ka_64k.bin_warmup]   Socket errors: connect 0, read 0, write 0, timeout 72 Requests/sec: 243368.24 
+  [finito_ka_64k.bin_run1] Requests/sec: 226252.70 
+  [finito_ka_64k.bin_run2] Requests/sec: 220762.02 
+  [finito_ka_64k.bin_run3] Requests/sec: 216389.14 
+  [finito_ka_1m.bin_warmup] Requests/sec:  23053.71 
+  [finito_ka_1m.bin_run1] Requests/sec:  23549.42 
+  [finito_ka_1m.bin_run2] Requests/sec:  24724.86 
+  [finito_ka_1m.bin_run3] Requests/sec:  26262.04 
+  [finito_ka_8m.bin_warmup] Requests/sec:   3698.86 
+  [finito_ka_8m.bin_run1] Requests/sec:   3690.68 
+  [finito_ka_8m.bin_run2] Requests/sec:   3440.97 
+  [finito_ka_8m.bin_run3] Requests/sec:   3610.92 
+  [finito_close_1k.bin_warmup] Requests/sec: 139506.05 
+  [finito_close_1k.bin_run1] Requests/sec: 140108.36 
+  [finito_close_1k.bin_run2]   Socket errors: connect 0, read 0, write 0, timeout 63 Requests/sec: 142208.62 
+  [finito_close_1k.bin_run3] Requests/sec: 140841.49 
+  [finito_head_1m.bin_warmup] Requests/sec: 432599.56 Socket errors: connect 0, read 0, write 0, timeout 0 
+  [finito_head_1m.bin_run1] Requests/sec: 419748.99 Socket errors: connect 0, read 0, write 0, timeout 0 
+  [finito_head_1m.bin_run2] Requests/sec: 423667.60 Socket errors: connect 0, read 0, write 0, timeout 0 
+  [finito_head_1m.bin_run3] Requests/sec: 408500.79 Socket errors: connect 0, read 0, write 0, timeout 0 
+  [finito_range_1m.bin_warmup] Requests/sec: 478041.02 
+  [finito_range_1m.bin_run1]   Socket errors: connect 0, read 0, write 0, timeout 99 Requests/sec: 486823.11 
+  [finito_range_1m.bin_run2] Requests/sec: 490654.21 
+  [finito_range_1m.bin_run3] Requests/sec: 497192.83 
+  [finito_cond_1k.bin_warmup] Requests/sec: 511852.23 
+  [finito_cond_1k.bin_run1] Requests/sec: 528198.64 
+  [finito_cond_1k.bin_run2] Requests/sec: 523440.52 
+  [finito_cond_1k.bin_run3]   Socket errors: connect 0, read 0, write 0, timeout 89 Requests/sec: 531826.08 
+  [finito_mix_mix_warmup] Requests/sec: 136291.22 
+  [finito_mix_mix_run1] Requests/sec: 138510.13 
+  [finito_mix_mix_run2] Requests/sec: 114424.68 
+  [finito_mix_mix_run3] Requests/sec: 135924.59 
+  [finito_http10_1k.bin_warmup] Failed requests:        0 Requests per second:    280863.37 [#/sec] (mean) 
+  [finito_http10_1k.bin_run1] Failed requests:        0 Requests per second:    307830.12 [#/sec] (mean) 
+  [finito_http10_1k.bin_run2] Failed requests:        0 Requests per second:    297741.33 [#/sec] (mean) 
+  [finito_http10_1k.bin_run3] Failed requests:        0 Requests per second:    288484.56 [#/sec] (mean) 
+  [finito_http10c_1k.bin_warmup] Requests/sec: 299956.93 Socket errors: connect 0, read 0, write 0, timeout 0 
+  [finito_http10c_1k.bin_run1] Requests/sec: 379056.24 Socket errors: connect 0, read 0, write 0, timeout 0 
+  [finito_http10c_1k.bin_run2] Requests/sec: 385505.71 Socket errors: connect 0, read 0, write 0, timeout 0 
+  [finito_http10c_1k.bin_run3] Requests/sec: 380461.03 Socket errors: connect 0, read 0, write 0, timeout 0 
+  [finito_ka1_1k.bin_warmup] Requests/sec:  28756.63 
+  [finito_ka1_1k.bin_run1] Requests/sec:  27944.88 
+  [finito_ka1_1k.bin_run2] Requests/sec:  28674.86 
+  [finito_ka1_1k.bin_run3] Requests/sec:  28048.90 
+  [finito_ka16_1k.bin_warmup]   Socket errors: connect 0, read 0, write 0, timeout 13 Requests/sec: 356195.35 
+  [finito_ka16_1k.bin_run1] Requests/sec: 317662.99 
+  [finito_ka16_1k.bin_run2] Requests/sec: 308789.09 
+  [finito_ka16_1k.bin_run3] Requests/sec: 303413.74 
+  [finito_ka1000_1k.bin_warmup] Requests/sec: 521882.02 
+  [finito_ka1000_1k.bin_run1] Requests/sec: 520083.21 
+  [finito_ka1000_1k.bin_run2] Requests/sec: 529270.73 
+  [finito_ka1000_1k.bin_run3] Requests/sec: 528062.64 
+  [cold_finito_1m.bin] 
+  [cold_finito_8m.bin] 
 == server: nginx ==
-  conditional ETag for nginx: "6b28d0f9-400"
-  [nginx_ka_1k.bin_warmup] Requests/sec: 426366.34 
-  [nginx_ka_1k.bin_run1] Requests/sec: 403490.61 
-  [nginx_ka_1k.bin_run2] Requests/sec: 397694.98 
-  [nginx_ka_1k.bin_run3] Requests/sec: 399432.09 
-  [nginx_ka_64k.bin_warmup]   Socket errors: connect 0, read 0, write 0, timeout 20 Requests/sec: 235810.86 
-  [nginx_ka_64k.bin_run1] Requests/sec: 235390.93 
-  [nginx_ka_64k.bin_run2] Requests/sec: 233072.10 
-  [nginx_ka_64k.bin_run3] Requests/sec: 236574.81 
-  [nginx_ka_1m.bin_warmup] Requests/sec:  27562.95 
-  [nginx_ka_1m.bin_run1] Requests/sec:  26464.17 
-  [nginx_ka_1m.bin_run2] Requests/sec:  26737.34 
-  [nginx_ka_1m.bin_run3] Requests/sec:  26231.57 
-  [nginx_ka_8m.bin_warmup] Requests/sec:   3238.42 
-  [nginx_ka_8m.bin_run1] Requests/sec:   3412.35 
-  [nginx_ka_8m.bin_run2] Requests/sec:   3533.82 
-  [nginx_ka_8m.bin_run3] Requests/sec:   3719.09 
-  [nginx_close_1k.bin_warmup] Requests/sec: 145465.60 
-  [nginx_close_1k.bin_run1] Requests/sec: 153635.18 
-  [nginx_close_1k.bin_run2]   Socket errors: connect 0, read 0, write 0, timeout 20 Requests/sec: 153934.13 
-  [nginx_close_1k.bin_run3] Requests/sec: 154299.45 
-  [nginx_head_1m.bin_warmup] Requests/sec: 88620.10 Socket errors: connect 0, read 0, write 0, timeout 0 
-  [nginx_head_1m.bin_run1] Requests/sec: 83478.26 Socket errors: connect 0, read 0, write 0, timeout 0 
-  [nginx_head_1m.bin_run2] Requests/sec: 80076.42 Socket errors: connect 0, read 0, write 0, timeout 0 
-  [nginx_head_1m.bin_run3] Requests/sec: 83898.27 Socket errors: connect 0, read 0, write 0, timeout 0 
-  [nginx_range_1m.bin_warmup] Requests/sec: 367596.54 
-  [nginx_range_1m.bin_run1]   Socket errors: connect 0, read 0, write 0, timeout 100 Requests/sec: 391091.90 
-  [nginx_range_1m.bin_run2] Requests/sec: 395660.45 
-  [nginx_range_1m.bin_run3] Requests/sec: 390026.65 
-  [nginx_cond_1k.bin_warmup] Requests/sec: 487891.51 
-  [nginx_cond_1k.bin_run1] Requests/sec: 489143.17 
-  [nginx_cond_1k.bin_run2] Requests/sec: 489511.58 
-  [nginx_cond_1k.bin_run3]   Socket errors: connect 0, read 0, write 0, timeout 94 Requests/sec: 485631.65 
-  [nginx_mix_mix_warmup] Requests/sec: 133057.03 
-  [nginx_mix_mix_run1] Requests/sec: 135029.87 
-  [nginx_mix_mix_run2] Requests/sec: 134924.83 
-  [nginx_mix_mix_run3] Requests/sec: 134698.55 
-  [nginx_http10_1k.bin_warmup] Failed requests:        0 Requests per second:    299298.59 [#/sec] (mean) 
-  [nginx_http10_1k.bin_run1] Failed requests:        0 Requests per second:    269405.62 [#/sec] (mean) 
-  [nginx_http10_1k.bin_run2] Failed requests:        0 Requests per second:    295585.14 [#/sec] (mean) 
-  [nginx_http10_1k.bin_run3] Failed requests:        0 Requests per second:    281764.75 [#/sec] (mean) 
-  [nginx_ka1_1k.bin_warmup] Requests/sec:  26557.66 
-  [nginx_ka1_1k.bin_run1] Requests/sec:  27045.52 
-  [nginx_ka1_1k.bin_run2]   Socket errors: connect 0, read 0, write 0, timeout 1 Requests/sec:  26955.35 
-  [nginx_ka1_1k.bin_run3] Requests/sec:  27255.94 
-  [nginx_ka16_1k.bin_warmup] Requests/sec: 310885.31 
-  [nginx_ka16_1k.bin_run1] Requests/sec: 261783.18 
-  [nginx_ka16_1k.bin_run2] Requests/sec: 273936.30 
-  [nginx_ka16_1k.bin_run3] Requests/sec: 270944.82 
-  [nginx_ka1000_1k.bin_warmup] Requests/sec: 403996.44 
-  [nginx_ka1000_1k.bin_run1] Requests/sec: 397531.40 
-  [nginx_ka1000_1k.bin_run2] Requests/sec: 401284.35 
-  [nginx_ka1000_1k.bin_run3] Requests/sec: 394493.19 
+  conditional ETag for nginx: "6b28e27d-400"
+  [nginx_ka_1k.bin_warmup] Requests/sec: 445371.29 
+  [nginx_ka_1k.bin_run1] Requests/sec: 414953.04 
+  [nginx_ka_1k.bin_run2] Requests/sec: 418090.54 
+  [nginx_ka_1k.bin_run3] Requests/sec: 344040.39 
+  [nginx_ka_64k.bin_warmup] Requests/sec: 232065.96 
+  [nginx_ka_64k.bin_run1] Requests/sec: 236402.98 
+  [nginx_ka_64k.bin_run2]   Socket errors: connect 0, read 0, write 0, timeout 15 Requests/sec: 234898.85 
+  [nginx_ka_64k.bin_run3] Requests/sec: 234783.20 
+  [nginx_ka_1m.bin_warmup] Requests/sec:  31195.51 
+  [nginx_ka_1m.bin_run1] Requests/sec:  31194.73 
+  [nginx_ka_1m.bin_run2] Requests/sec:  31652.62 
+  [nginx_ka_1m.bin_run3] Requests/sec:  32040.02 
+  [nginx_ka_8m.bin_warmup] Requests/sec:   3193.04 
+  [nginx_ka_8m.bin_run1] Requests/sec:   3619.84 
+  [nginx_ka_8m.bin_run2] Requests/sec:   3652.11 
+  [nginx_ka_8m.bin_run3] Requests/sec:   3620.54 
+  [nginx_close_1k.bin_warmup] Requests/sec: 149216.39 
+  [nginx_close_1k.bin_run1] Requests/sec: 156603.40 
+  [nginx_close_1k.bin_run2] Requests/sec: 155856.79 
+  [nginx_close_1k.bin_run3]   Socket errors: connect 0, read 0, write 0, timeout 55 Requests/sec: 157775.69 
+  [nginx_head_1m.bin_warmup] Requests/sec: 381634.56 Socket errors: connect 0, read 0, write 0, timeout 0 
+  [nginx_head_1m.bin_run1] Requests/sec: 378548.69 Socket errors: connect 0, read 0, write 0, timeout 0 
+  [nginx_head_1m.bin_run2] Requests/sec: 368161.35 Socket errors: connect 0, read 0, write 0, timeout 0 
+  [nginx_head_1m.bin_run3] Requests/sec: 388594.90 Socket errors: connect 0, read 0, write 0, timeout 0 
+  [nginx_range_1m.bin_warmup] Requests/sec: 345076.30 
+  [nginx_range_1m.bin_run1] Requests/sec: 399751.57 
+  [nginx_range_1m.bin_run2]   Socket errors: connect 0, read 0, write 0, timeout 94 Requests/sec: 399147.39 
+  [nginx_range_1m.bin_run3] Requests/sec: 388755.37 
+  [nginx_cond_1k.bin_warmup] Requests/sec: 474641.51 
+  [nginx_cond_1k.bin_run1] Requests/sec: 509028.22 
+  [nginx_cond_1k.bin_run2] Requests/sec: 501533.01 
+  [nginx_cond_1k.bin_run3] Requests/sec: 493964.71 
+  [nginx_mix_mix_warmup] Requests/sec: 141749.52 
+  [nginx_mix_mix_run1]   Socket errors: connect 0, read 0, write 0, timeout 61 Requests/sec: 143079.67 
+  [nginx_mix_mix_run2] Requests/sec: 138697.23 
+  [nginx_mix_mix_run3] Requests/sec: 142011.26 
+  [nginx_http10_1k.bin_warmup] Failed requests:        0 Requests per second:    279615.47 [#/sec] (mean) 
+  [nginx_http10_1k.bin_run1] Failed requests:        0 Requests per second:    260137.56 [#/sec] (mean) 
+  [nginx_http10_1k.bin_run2] Failed requests:        0 Requests per second:    298558.71 [#/sec] (mean) 
+  [nginx_http10_1k.bin_run3] Failed requests:        0 Requests per second:    294733.55 [#/sec] (mean) 
+  [nginx_http10c_1k.bin_warmup] Requests/sec: 310615.21 Socket errors: connect 0, read 0, write 0, timeout 0 
+  [nginx_http10c_1k.bin_run1] Requests/sec: 315221.42 Socket errors: connect 0, read 0, write 0, timeout 0 
+  [nginx_http10c_1k.bin_run2] Requests/sec: 313445.39 Socket errors: connect 0, read 0, write 0, timeout 0 
+  [nginx_http10c_1k.bin_run3] Requests/sec: 317708.75 Socket errors: connect 0, read 0, write 0, timeout 0 
+  [nginx_ka1_1k.bin_warmup] Requests/sec:  26214.59 
+  [nginx_ka1_1k.bin_run1] Requests/sec:  26721.52 
+  [nginx_ka1_1k.bin_run2] Requests/sec:  27162.98 
+  [nginx_ka1_1k.bin_run3] Requests/sec:  27790.62 
+  [nginx_ka16_1k.bin_warmup] Requests/sec: 343045.75 
+  [nginx_ka16_1k.bin_run1] Requests/sec: 276216.53 
+  [nginx_ka16_1k.bin_run2]   Socket errors: connect 0, read 0, write 0, timeout 14 Requests/sec: 241420.30 
+  [nginx_ka16_1k.bin_run3] Requests/sec: 245452.69 
+  [nginx_ka1000_1k.bin_warmup] Requests/sec: 390808.81 
+  [nginx_ka1000_1k.bin_run1] Requests/sec: 404604.36 
+  [nginx_ka1000_1k.bin_run2] Requests/sec: 420930.88 
+  [nginx_ka1000_1k.bin_run3] Requests/sec: 417044.60 
+  [cold_nginx_1m.bin] 
+  [cold_nginx_8m.bin] 
 == server: lighttpd ==
-  conditional ETag for lighttpd: "2595683083"
-  [lighttpd_ka_1k.bin_warmup] Requests/sec: 167415.13 
-  [lighttpd_ka_1k.bin_run1] Requests/sec: 141212.81 
-  [lighttpd_ka_1k.bin_run2] Requests/sec: 142361.75 
-  [lighttpd_ka_1k.bin_run3]   Socket errors: connect 0, read 0, write 0, timeout 98 Requests/sec: 154931.81 
-  [lighttpd_ka_64k.bin_warmup] Requests/sec: 102205.35 
-  [lighttpd_ka_64k.bin_run1] Requests/sec: 102322.30 
-  [lighttpd_ka_64k.bin_run2] Requests/sec: 102654.76 
-  [lighttpd_ka_64k.bin_run3] Requests/sec: 101126.67 
-  [lighttpd_ka_1m.bin_warmup] Requests/sec:  14929.22 
-  [lighttpd_ka_1m.bin_run1] Requests/sec:  14199.31 
-  [lighttpd_ka_1m.bin_run2] Requests/sec:  14182.18 
-  [lighttpd_ka_1m.bin_run3] Requests/sec:  14827.29 
-  [lighttpd_ka_8m.bin_warmup] Requests/sec:   2297.35 
-  [lighttpd_ka_8m.bin_run1] Requests/sec:   2075.36 
-  [lighttpd_ka_8m.bin_run2] Requests/sec:   2070.16 
-  [lighttpd_ka_8m.bin_run3] Requests/sec:   2137.14 
-  [lighttpd_close_1k.bin_warmup] Requests/sec:  81426.04 
-  [lighttpd_close_1k.bin_run1]   Socket errors: connect 0, read 0, write 0, timeout 17 Requests/sec:  80934.72 
-  [lighttpd_close_1k.bin_run2] Requests/sec:  79583.54 
-  [lighttpd_close_1k.bin_run3] Requests/sec:  81699.32 
-  [lighttpd_head_1m.bin_warmup] Requests/sec: 100480.89 Socket errors: connect 0, read 0, write 0, timeout 0 
-  [lighttpd_head_1m.bin_run1] Requests/sec: 104240.32 Socket errors: connect 0, read 0, write 0, timeout 0 
-  [lighttpd_head_1m.bin_run2] Requests/sec: 100881.21 Socket errors: connect 0, read 0, write 0, timeout 0 
-  [lighttpd_head_1m.bin_run3] Requests/sec: 105089.62 Socket errors: connect 0, read 0, write 0, timeout 0 
-  [lighttpd_range_1m.bin_warmup] Requests/sec: 147579.94 
-  [lighttpd_range_1m.bin_run1] Requests/sec: 140447.83 
-  [lighttpd_range_1m.bin_run2] Requests/sec: 141464.50 
-  [lighttpd_range_1m.bin_run3] Requests/sec: 139952.89 
-  [lighttpd_cond_1k.bin_warmup] Requests/sec: 161414.43 
-  [lighttpd_cond_1k.bin_run1] Requests/sec: 146397.09 
-  [lighttpd_cond_1k.bin_run2]   Socket errors: connect 0, read 0, write 0, timeout 25 Requests/sec: 170387.62 
-  [lighttpd_cond_1k.bin_run3] Requests/sec: 159614.53 
-  [lighttpd_mix_mix_warmup] Requests/sec:  53180.24 
-  [lighttpd_mix_mix_run1] Requests/sec:  51119.98 
-  [lighttpd_mix_mix_run2] Requests/sec:  52947.68 
-  [lighttpd_mix_mix_run3] Requests/sec:  52177.17 
-  [lighttpd_http10_1k.bin_warmup] Failed requests:        0 Requests per second:    275336.46 [#/sec] (mean) 
-  [lighttpd_http10_1k.bin_run1] Failed requests:        0 Requests per second:    268924.20 [#/sec] (mean) 
-  [lighttpd_http10_1k.bin_run2] Failed requests:        0 Requests per second:    295622.28 [#/sec] (mean) 
-  [lighttpd_http10_1k.bin_run3] Failed requests:        0 Requests per second:    293086.24 [#/sec] (mean) 
-  [lighttpd_ka1_1k.bin_warmup] Requests/sec:  31415.65 
-  [lighttpd_ka1_1k.bin_run1]   Socket errors: connect 0, read 0, write 0, timeout 1 Requests/sec:  30587.17 
-  [lighttpd_ka1_1k.bin_run2] Requests/sec:  31923.66 
-  [lighttpd_ka1_1k.bin_run3] Requests/sec:  31357.29 
-  [lighttpd_ka16_1k.bin_warmup] Requests/sec: 127983.73 
-  [lighttpd_ka16_1k.bin_run1] Requests/sec: 129036.43 
-  [lighttpd_ka16_1k.bin_run2] Requests/sec: 119349.44 
-  [lighttpd_ka16_1k.bin_run3]   Socket errors: connect 0, read 0, write 0, timeout 16 Requests/sec: 121710.96 
-  [lighttpd_ka1000_1k.bin_warmup] Requests/sec:  90961.80 
-  [lighttpd_ka1000_1k.bin_run1] Requests/sec:  83535.50 
-  [lighttpd_ka1000_1k.bin_run2] Requests/sec:  83037.36 
-  [lighttpd_ka1000_1k.bin_run3] Requests/sec:  94795.78 
+  conditional ETag for lighttpd: "539153440"
+  [lighttpd_ka_1k.bin_warmup] Requests/sec: 151787.36 
+  [lighttpd_ka_1k.bin_run1]   Socket errors: connect 0, read 0, write 0, timeout 97 Requests/sec: 162780.44 
+  [lighttpd_ka_1k.bin_run2] Requests/sec: 142851.26 
+  [lighttpd_ka_1k.bin_run3] Requests/sec: 155093.83 
+  [lighttpd_ka_64k.bin_warmup] Requests/sec: 112360.02 
+  [lighttpd_ka_64k.bin_run1] Requests/sec: 106562.16 
+  [lighttpd_ka_64k.bin_run2] Requests/sec: 104153.50 
+  [lighttpd_ka_64k.bin_run3]   Socket errors: connect 0, read 0, write 0, timeout 96 Requests/sec: 103540.53 
+  [lighttpd_ka_1m.bin_warmup] Requests/sec:  16227.07 
+  [lighttpd_ka_1m.bin_run1] Requests/sec:  15255.95 
+  [lighttpd_ka_1m.bin_run2] Requests/sec:  14574.69 
+  [lighttpd_ka_1m.bin_run3] Requests/sec:  15277.84 
+  [lighttpd_ka_8m.bin_warmup] Requests/sec:   1809.51 
+  [lighttpd_ka_8m.bin_run1] Requests/sec:   2145.69 
+  [lighttpd_ka_8m.bin_run2] Requests/sec:   2039.99 
+  [lighttpd_ka_8m.bin_run3] Requests/sec:   2164.21 
+  [lighttpd_close_1k.bin_warmup] Requests/sec:  81896.82 
+  [lighttpd_close_1k.bin_run1] Requests/sec:  83160.96 
+  [lighttpd_close_1k.bin_run2] Requests/sec:  81945.73 
+  [lighttpd_close_1k.bin_run3] Requests/sec:  88407.94 
+  [lighttpd_head_1m.bin_warmup] Requests/sec: 90168.00 Socket errors: connect 0, read 0, write 0, timeout 0 
+  [lighttpd_head_1m.bin_run1] Requests/sec: 86984.02 Socket errors: connect 0, read 0, write 0, timeout 0 
+  [lighttpd_head_1m.bin_run2] Requests/sec: 88250.10 Socket errors: connect 0, read 0, write 0, timeout 0 
+  [lighttpd_head_1m.bin_run3] Requests/sec: 83145.75 Socket errors: connect 0, read 0, write 0, timeout 0 
+  [lighttpd_range_1m.bin_warmup] Requests/sec: 152195.19 
+  [lighttpd_range_1m.bin_run1] Requests/sec: 150582.25 
+  [lighttpd_range_1m.bin_run2] Requests/sec: 145933.58 
+  [lighttpd_range_1m.bin_run3] Requests/sec: 149688.02 
+  [lighttpd_cond_1k.bin_warmup]   Socket errors: connect 0, read 0, write 0, timeout 100 Requests/sec: 172379.85 
+  [lighttpd_cond_1k.bin_run1] Requests/sec: 174464.93 
+  [lighttpd_cond_1k.bin_run2] Requests/sec: 152167.16 
+  [lighttpd_cond_1k.bin_run3] Requests/sec: 168496.10 
+  [lighttpd_mix_mix_warmup] Requests/sec:  58610.39 
+  [lighttpd_mix_mix_run1] Requests/sec:  58118.44 
+  [lighttpd_mix_mix_run2] Requests/sec:  55326.31 
+  [lighttpd_mix_mix_run3]   Socket errors: connect 0, read 0, write 0, timeout 51 Requests/sec:  55123.79 
+  [lighttpd_http10_1k.bin_warmup] Failed requests:        0 Requests per second:    271203.72 [#/sec] (mean) 
+  [lighttpd_http10_1k.bin_run1] Failed requests:        0 Requests per second:    298735.30 [#/sec] (mean) 
+  [lighttpd_http10_1k.bin_run2] Failed requests:        0 Requests per second:    303824.85 [#/sec] (mean) 
+  [lighttpd_http10_1k.bin_run3] Failed requests:        0 Requests per second:    296458.80 [#/sec] (mean) 
+  [lighttpd_http10c_1k.bin_warmup] Requests/sec: 86551.98 Socket errors: connect 0, read 0, write 0, timeout 0 
+  [lighttpd_http10c_1k.bin_run1] Requests/sec: 85377.73 Socket errors: connect 0, read 0, write 0, timeout 0 
+  [lighttpd_http10c_1k.bin_run2] Requests/sec: 86222.30 Socket errors: connect 0, read 0, write 0, timeout 0 
+  [lighttpd_http10c_1k.bin_run3] Requests/sec: 83446.84 Socket errors: connect 0, read 0, write 0, timeout 0 
+  [lighttpd_ka1_1k.bin_warmup] Requests/sec:  30881.23 
+  [lighttpd_ka1_1k.bin_run1]   Socket errors: connect 0, read 0, write 0, timeout 1 Requests/sec:  31149.73 
+  [lighttpd_ka1_1k.bin_run2] Requests/sec:  29967.84 
+  [lighttpd_ka1_1k.bin_run3] Requests/sec:  30624.07 
+  [lighttpd_ka16_1k.bin_warmup] Requests/sec: 127577.55 
+  [lighttpd_ka16_1k.bin_run1] Requests/sec: 121167.74 
+  [lighttpd_ka16_1k.bin_run2] Requests/sec: 124214.74 
+  [lighttpd_ka16_1k.bin_run3] Requests/sec: 116490.87 
+  [lighttpd_ka1000_1k.bin_warmup] Requests/sec: 138346.27 
+  [lighttpd_ka1000_1k.bin_run1] Requests/sec:  85202.37 
+  [lighttpd_ka1000_1k.bin_run2] Requests/sec: 116209.94 
+  [lighttpd_ka1000_1k.bin_run3] Requests/sec:  97405.61 
+  [cold_lighttpd_1m.bin] 
+  [cold_lighttpd_8m.bin] 
 == server: caddy ==
-  conditional ETag for caddy: "dnq81moerv1q-sg"
-  [caddy_ka_1k.bin_warmup] Requests/sec:  91024.87 
-  [caddy_ka_1k.bin_run1] Requests/sec:  85769.61 
-  [caddy_ka_1k.bin_run2]   Socket errors: connect 0, read 0, write 0, timeout 21 Requests/sec:  83761.78 
-  [caddy_ka_1k.bin_run3] Requests/sec:  83749.37 
-  [caddy_ka_64k.bin_warmup] Requests/sec:  46891.44 
-  [caddy_ka_64k.bin_run1] Requests/sec:  46337.68 
-  [caddy_ka_64k.bin_run2] Requests/sec:  46012.08 
-  [caddy_ka_64k.bin_run3] Requests/sec:  46361.43 
-  [caddy_ka_1m.bin_warmup] Requests/sec:   5969.93 
-  [caddy_ka_1m.bin_run1]   Socket errors: connect 0, read 0, write 0, timeout 2 Requests/sec:   6084.51 
-  [caddy_ka_1m.bin_run2] Requests/sec:   5912.44 
-  [caddy_ka_1m.bin_run3] Requests/sec:   6156.37 
-  [caddy_ka_8m.bin_warmup] Requests/sec:    789.30 
-  [caddy_ka_8m.bin_run1] Requests/sec:    792.93 
-  [caddy_ka_8m.bin_run2] Requests/sec:    808.30 
-  [caddy_ka_8m.bin_run3] Requests/sec:    798.53 
-  [caddy_close_1k.bin_warmup] Requests/sec:  47279.05 
-  [caddy_close_1k.bin_run1] Requests/sec:  54163.89 
-  [caddy_close_1k.bin_run2] Requests/sec:  57607.63 
-  [caddy_close_1k.bin_run3] Requests/sec:  56784.89 
-  [caddy_head_1m.bin_warmup] Requests/sec: 86787.59 Socket errors: connect 0, read 0, write 0, timeout 0 
-  [caddy_head_1m.bin_run1] Requests/sec: 81264.47 Socket errors: connect 0, read 0, write 0, timeout 0 
-  [caddy_head_1m.bin_run2] Requests/sec: 85487.00 Socket errors: connect 0, read 0, write 0, timeout 0 
-  [caddy_head_1m.bin_run3] Requests/sec: 84120.64 Socket errors: connect 0, read 0, write 0, timeout 0 
-  [caddy_range_1m.bin_warmup] Requests/sec:  79587.41 
-  [caddy_range_1m.bin_run1] Requests/sec:  80692.00 
-  [caddy_range_1m.bin_run2] Requests/sec:  79897.70 
-  [caddy_range_1m.bin_run3] Requests/sec:  79129.86 
-  [caddy_cond_1k.bin_warmup] Requests/sec:  96073.85 
-  [caddy_cond_1k.bin_run1] Requests/sec:  95623.30 
-  [caddy_cond_1k.bin_run2]   Socket errors: connect 0, read 0, write 0, timeout 5 Requests/sec:  98463.35 
-  [caddy_cond_1k.bin_run3] Requests/sec:  98201.32 
-  [caddy_mix_mix_warmup] Requests/sec:  24169.81 
-  [caddy_mix_mix_run1] Requests/sec:  24151.14 
-  [caddy_mix_mix_run2] Requests/sec:  23833.00 
-  [caddy_mix_mix_run3] Requests/sec:  24377.91 
-  [caddy_http10_1k.bin_warmup] Failed requests:        0 Requests per second:    94905.38 [#/sec] (mean) 
-  [caddy_http10_1k.bin_run1] Failed requests:        0 Requests per second:    93201.12 [#/sec] (mean) 
-  [caddy_http10_1k.bin_run2] Failed requests:        0 Requests per second:    92494.75 [#/sec] (mean) 
-  [caddy_http10_1k.bin_run3] Failed requests:        0 Requests per second:    93544.36 [#/sec] (mean) 
-  [caddy_ka1_1k.bin_warmup] Requests/sec:  15084.71 
-  [caddy_ka1_1k.bin_run1] Requests/sec:  14170.06 
-  [caddy_ka1_1k.bin_run2] Requests/sec:  14024.49 
-  [caddy_ka1_1k.bin_run3] Requests/sec:  14487.94 
-  [caddy_ka16_1k.bin_warmup] Requests/sec:  78525.91 
-  [caddy_ka16_1k.bin_run1]   Socket errors: connect 0, read 0, write 0, timeout 16 Requests/sec:  81110.31 
-  [caddy_ka16_1k.bin_run2] Requests/sec:  80385.93 
-  [caddy_ka16_1k.bin_run3] Requests/sec:  81728.10 
-  [caddy_ka1000_1k.bin_warmup] Requests/sec:  79307.62 
-  [caddy_ka1000_1k.bin_run1] Requests/sec:  79642.27 
-  [caddy_ka1000_1k.bin_run2] Requests/sec:  78643.53 
-  [caddy_ka1000_1k.bin_run3] Requests/sec:  80408.27 
+  conditional ETag for caddy: "dnq9mumxkjvf-sg"
+  [caddy_ka_1k.bin_warmup] Requests/sec:  88612.51 
+  [caddy_ka_1k.bin_run1] Requests/sec:  86767.00 
+  [caddy_ka_1k.bin_run2]   Socket errors: connect 0, read 0, write 0, timeout 56 Requests/sec:  88725.57 
+  [caddy_ka_1k.bin_run3] Requests/sec:  90544.57 
+  [caddy_ka_64k.bin_warmup] Requests/sec:  50450.35 
+  [caddy_ka_64k.bin_run1] Requests/sec:  50106.55 
+  [caddy_ka_64k.bin_run2] Requests/sec:  48824.56 
+  [caddy_ka_64k.bin_run3] Requests/sec:  50309.98 
+  [caddy_ka_1m.bin_warmup] Requests/sec:   6210.70 
+  [caddy_ka_1m.bin_run1]   Socket errors: connect 0, read 0, write 0, timeout 1 Requests/sec:   6243.86 
+  [caddy_ka_1m.bin_run2] Requests/sec:   6236.50 
+  [caddy_ka_1m.bin_run3] Requests/sec:   6397.03 
+  [caddy_ka_8m.bin_warmup] Requests/sec:    856.38 
+  [caddy_ka_8m.bin_run1] Requests/sec:    831.66 
+  [caddy_ka_8m.bin_run2] Requests/sec:    769.50 
+  [caddy_ka_8m.bin_run3] Requests/sec:    763.52 
+  [caddy_close_1k.bin_warmup]   Socket errors: connect 0, read 0, write 0, timeout 60 Requests/sec:  50810.09 
+  [caddy_close_1k.bin_run1] Requests/sec:  50639.43 
+  [caddy_close_1k.bin_run2] Requests/sec:  54337.52 
+  [caddy_close_1k.bin_run3] Requests/sec:  54927.55 
+  [caddy_head_1m.bin_warmup] Requests/sec: 89405.67 Socket errors: connect 0, read 0, write 0, timeout 0 
+  [caddy_head_1m.bin_run1] Requests/sec: 89376.44 Socket errors: connect 0, read 0, write 0, timeout 0 
+  [caddy_head_1m.bin_run2] Requests/sec: 89268.67 Socket errors: connect 0, read 0, write 0, timeout 0 
+  [caddy_head_1m.bin_run3] Requests/sec: 89770.77 Socket errors: connect 0, read 0, write 0, timeout 0 
+  [caddy_range_1m.bin_warmup] Requests/sec:  76491.71 
+  [caddy_range_1m.bin_run1] Requests/sec:  78087.75 
+  [caddy_range_1m.bin_run2] Requests/sec:  77162.29 
+  [caddy_range_1m.bin_run3] Requests/sec:  78302.41 
+  [caddy_cond_1k.bin_warmup] Requests/sec:  90529.30 
+  [caddy_cond_1k.bin_run1] Requests/sec:  97499.65 
+  [caddy_cond_1k.bin_run2]   Socket errors: connect 0, read 0, write 0, timeout 1 Requests/sec:  99012.59 
+  [caddy_cond_1k.bin_run3] Requests/sec:  98659.66 
+  [caddy_mix_mix_warmup] Requests/sec:  23945.34 
+  [caddy_mix_mix_run1] Requests/sec:  23466.42 
+  [caddy_mix_mix_run2] Requests/sec:  23855.86 
+  [caddy_mix_mix_run3] Requests/sec:  23527.50 
+  [caddy_http10_1k.bin_warmup] Failed requests:        0 Requests per second:    95737.62 [#/sec] (mean) 
+  [caddy_http10_1k.bin_run1] Failed requests:        0 Requests per second:    96108.52 [#/sec] (mean) 
+  [caddy_http10_1k.bin_run2] Failed requests:        0 Requests per second:    95341.11 [#/sec] (mean) 
+  [caddy_http10_1k.bin_run3] Failed requests:        0 Requests per second:    94058.11 [#/sec] (mean) 
+  [caddy_http10c_1k.bin_warmup] Requests/sec: 74509.44 Socket errors: connect 0, read 0, write 0, timeout 0 
+  [caddy_http10c_1k.bin_run1] Requests/sec: 76680.51 Socket errors: connect 0, read 0, write 0, timeout 0 
+  [caddy_http10c_1k.bin_run2] Requests/sec: 75035.14 Socket errors: connect 0, read 0, write 0, timeout 0 
+  [caddy_http10c_1k.bin_run3] Requests/sec: 77087.08 Socket errors: connect 0, read 0, write 0, timeout 0 
+  [caddy_ka1_1k.bin_warmup] Requests/sec:  13199.97 
+  [caddy_ka1_1k.bin_run1] Requests/sec:  14601.61 
+  [caddy_ka1_1k.bin_run2]   Socket errors: connect 0, read 0, write 0, timeout 1 Requests/sec:  14556.42 
+  [caddy_ka1_1k.bin_run3] Requests/sec:  14702.31 
+  [caddy_ka16_1k.bin_warmup] Requests/sec:  83896.96 
+  [caddy_ka16_1k.bin_run1] Requests/sec:  81542.96 
+  [caddy_ka16_1k.bin_run2] Requests/sec:  82926.03 
+  [caddy_ka16_1k.bin_run3] Requests/sec:  79817.46 
+  [caddy_ka1000_1k.bin_warmup] Requests/sec:  78701.07 
+  [caddy_ka1000_1k.bin_run1]   Socket errors: connect 0, read 0, write 0, timeout 1 Requests/sec:  80366.09 
+  [caddy_ka1000_1k.bin_run2] Requests/sec:  79328.33 
+  [caddy_ka1000_1k.bin_run3] Requests/sec:  79448.01 
+  [cold_caddy_1m.bin] 
+  [cold_caddy_8m.bin] 
 
 done; raw logs in /work/bench/raw

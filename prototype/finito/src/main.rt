@@ -4,96 +4,174 @@
 // Finito: a verified, FFI-free HTTP/1.1 static-origin web server core.
 //
 // The data path uses only Rattle's own std (std::net, std::fs, std::io, std::thread,
-// std::sync, std::os::linux::sendfile). No foreign function is called directly, so the
-// crate's verdict is unconditional. The Rust dialect supplies automatic memory-safety
-// proofs; the logic here adds explicit request limits, path containment checks,
-// bounded connection handling and conservative HTTP/1.1 framing.
+// std::sync, std::os::linux::{epoll_*, sendfile}). Each worker loop owns an epoll
+// descriptor and many nonblocking connections, so idle keep-alive connections and slow
+// clients do not pin threads or stack memory. No foreign function is called directly, so
+// the crate's verdict is unconditional. The Rust dialect supplies automatic memory-safety
+// proofs; the logic here adds explicit request limits, path containment checks, bounded
+// connection handling and conservative HTTP/1.1 framing.
 
 #![dialect(Rust)]
 
-use std::collections::VecDeque;
 use std::env;
 use std::fs::{symlink_metadata, File};
-use std::io::{self, IoSlice, Read, Seek, SeekFrom, Write};
+use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::fd::AsRawFd;
-use std::os::linux::sendfile;
+use std::os::linux::{
+    epoll_create1, epoll_ctl_add, epoll_ctl_del, epoll_ctl_mod, epoll_wait, sendfile,
+};
 use std::process;
 use std::signal::{Signal, Signals};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::Arc;
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use finito_core::{
-    content_type, etag_matches_bytes, find_head_end, normalize_url_path, parse_head,
-    parse_http_date, parse_range, push_http_date, reason_phrase, Method, ParseError, RangeResult,
-    Request, MAX_HEAD_BYTES,
+    content_type, etag_matches_bytes, find_head_end, normalize_url_path, parse_accept_encoding,
+    parse_head, parse_http_date, parse_range, push_http_date, reason_phrase, Method, ParseError,
+    RangeResult, Request, MAX_HEAD_BYTES,
 };
 
 const BUFFER_SIZE: usize = 65536;
-const MAX_WORKERS: usize = 1024;
-const MAX_IDLE_WORKERS: usize = 32;
-const QUEUE_CAP: usize = 512;
-const MAX_ACCEPTORS: usize = 4;
-const WORKER_STACK_BYTES: usize = 512 * 1024;
-const ACCEPTOR_STACK_BYTES: usize = 256 * 1024;
-const WORKER_IDLE_TIMEOUT_MILLIS: u64 = 2000;
+const READ_CHUNK: usize = 8192;
+const MAX_EVENTS: usize = 256;
+const EVENT_SIZE: usize = 12;
+const EPOLL_TIMEOUT_MILLIS: u32 = 100;
+const MAX_LOOPS: usize = 8;
+const MAX_CONNS_PER_LOOP: usize = 4096;
+const ACCEPT_BATCH_LIMIT: usize = 64;
+const LOOP_STACK_BYTES: usize = 1024 * 1024;
+const READ_TIMEOUT_SECS: u64 = 10;
+const WRITE_TIMEOUT_SECS: u64 = 30;
 const SHUTDOWN_POLLS: u32 = 200;
 const SHUTDOWN_POLL_MILLIS: u64 = 10;
 const SENDFILE_MAX_CHUNK: u64 = 1073741824;
 
-enum HeadRead {
-    Complete(usize),
-    Closed,
-    TooLarge,
-    Failed,
+// epoll constants from <sys/epoll.h> on Linux.
+const EPOLL_CTL_ADD: u32 = 1;
+const EPOLL_CTL_DEL: u32 = 2;
+const EPOLL_CTL_MOD: u32 = 3;
+const EPOLLIN: u32 = 1;
+const EPOLLOUT: u32 = 4;
+const EPOLLERR: u32 = 8;
+const EPOLLHUP: u32 = 16;
+const EPOLLEXCLUSIVE: u32 = 268435456;
+
+// errno values checked when sendfile reports a raw negative error.
+const ERRNO_EINTR: isize = 4;
+const ERRNO_EAGAIN: isize = 11;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Reading,
+    Writing,
 }
 
-struct WorkerBuffers {
-    request: Vec<u8>,
-    head: Vec<u8>,
-    body: Vec<u8>,
-    etag: Vec<u8>,
+struct Conn {
+    stream: TcpStream,
+    input: Vec<u8>,
+    out: Vec<u8>,
+    out_pos: usize,
+    file: Option<File>,
+    file_remaining: u64,
+    served: u32,
+    close_after: bool,
+    phase: Phase,
+    interest: u32,
+    started: Instant,
+}
+
+impl Conn {
+    fn new(stream: TcpStream, now: Instant) -> Conn {
+        Conn {
+            stream,
+            input: Vec::with_capacity(4096),
+            out: Vec::with_capacity(512),
+            out_pos: 0,
+            file: None,
+            file_remaining: 0,
+            served: 0,
+            close_after: false,
+            phase: Phase::Reading,
+            interest: EPOLLIN,
+            started: now,
+        }
+    }
+
+    fn expired(&self, now: Instant) -> bool {
+        let limit = match self.phase {
+            Phase::Reading => READ_TIMEOUT_SECS,
+            Phase::Writing => WRITE_TIMEOUT_SECS,
+        };
+        now.duration_since(self.started).as_secs() >= limit
+    }
+}
+
+struct Scratch {
     relative: String,
     path: String,
+    sidecar: String,
+    etag: Vec<u8>,
 }
 
-impl WorkerBuffers {
-    fn new() -> WorkerBuffers {
-        WorkerBuffers {
-            request: Vec::with_capacity(4096),
-            head: Vec::with_capacity(512),
-            body: Vec::new(),
-            etag: Vec::with_capacity(48),
+impl Scratch {
+    fn new() -> Scratch {
+        Scratch {
             relative: String::with_capacity(128),
             path: String::with_capacity(256),
+            sidecar: String::with_capacity(256),
+            etag: Vec::with_capacity(48),
         }
     }
 }
 
-struct PoolState {
-    jobs: VecDeque<TcpStream>,
-    idle_workers: usize,
-    spawning: usize,
-    total_workers: usize,
-    shutting_down: bool,
-}
-
-struct Pool {
-    state: Mutex<PoolState>,
-    ready: Condvar,
-    space: Condvar,
+struct Shared {
     root: String,
     shutdown: AtomicBool,
     outstanding: AtomicUsize,
 }
 
-fn lock_state(pool: &Pool) -> Option<MutexGuard<'_, PoolState>> {
-    match pool.state.lock() {
-        Ok(guard) => Some(guard),
-        Err(_) => None,
-    }
+struct LoopState {
+    epfd: u32,
+    listener: TcpListener,
+    conns: Vec<Option<Conn>>,
+    free_slots: Vec<usize>,
+    active: usize,
+    scratch: Scratch,
+}
+
+enum FlushResult {
+    Done,
+    Blocked,
+    Failed,
+}
+
+enum WriteStep {
+    Wrote(usize),
+    Blocked,
+    Retry,
+    Failed,
+}
+
+enum ReadStep {
+    Data(usize),
+    Eof,
+    Blocked,
+    Retry,
+    Failed,
+}
+
+enum Progress {
+    Continue,
+    Blocked,
+    Close,
+}
+
+enum Prepared {
+    Respond { keep: bool },
+    Close,
 }
 
 fn unix_from(time: SystemTime) -> u64 {
@@ -105,6 +183,221 @@ fn unix_from(time: SystemTime) -> u64 {
 
 fn now_unix() -> u64 {
     unix_from(SystemTime::now())
+}
+
+fn encode_event(events: u32, token: u64) -> [u8; EVENT_SIZE] {
+    let mut bytes: [u8; EVENT_SIZE] = [0; EVENT_SIZE];
+    bytes[0] = (events & 255) as u8;
+    bytes[1] = ((events >> 8) & 255) as u8;
+    bytes[2] = ((events >> 16) & 255) as u8;
+    bytes[3] = ((events >> 24) & 255) as u8;
+    let mut value = token;
+    let mut index = 4;
+    while index < EVENT_SIZE {
+        bytes[index] = (value & 255) as u8;
+        value >>= 8;
+        index += 1;
+    }
+    bytes
+}
+
+fn event_flags(bytes: &[u8], base: usize) -> u32 {
+    (bytes[base] as u32)
+        | ((bytes[base + 1] as u32) << 8)
+        | ((bytes[base + 2] as u32) << 16)
+        | ((bytes[base + 3] as u32) << 24)
+}
+
+fn event_token(bytes: &[u8], base: usize) -> u64 {
+    (bytes[base + 4] as u64)
+        | ((bytes[base + 5] as u64) << 8)
+        | ((bytes[base + 6] as u64) << 16)
+        | ((bytes[base + 7] as u64) << 24)
+        | ((bytes[base + 8] as u64) << 32)
+        | ((bytes[base + 9] as u64) << 40)
+        | ((bytes[base + 10] as u64) << 48)
+        | ((bytes[base + 11] as u64) << 56)
+}
+
+fn set_interest(epfd: u32, slot: usize, conn: &mut Conn, events: u32) -> bool {
+    if conn.interest == events {
+        return true;
+    }
+    let raw = conn.stream.as_raw_fd();
+    if raw < 0 {
+        return false;
+    }
+    let token = (slot as u64) + 1;
+    let bytes = encode_event(events, token);
+    let answer = epoll_ctl_mod(epfd, EPOLL_CTL_MOD, raw as u32, Some(bytes.as_slice()));
+    if answer == 0 {
+        conn.interest = events;
+        true
+    } else {
+        false
+    }
+}
+
+fn write_pending(stream: &mut TcpStream, pending: &[u8]) -> WriteStep {
+    match stream.write(pending) {
+        Ok(0) => WriteStep::Failed,
+        Ok(count) => {
+            if count > pending.len() {
+                WriteStep::Failed
+            } else {
+                WriteStep::Wrote(count)
+            }
+        }
+        Err(error) => {
+            let kind = error.kind();
+            if kind == ErrorKind::WouldBlock {
+                WriteStep::Blocked
+            } else if kind == ErrorKind::Interrupted {
+                WriteStep::Retry
+            } else {
+                WriteStep::Failed
+            }
+        }
+    }
+}
+
+fn read_chunk(stream: &mut TcpStream, chunk: &mut [u8]) -> ReadStep {
+    match stream.read(chunk) {
+        Ok(0) => ReadStep::Eof,
+        Ok(count) => {
+            if count > chunk.len() {
+                ReadStep::Failed
+            } else {
+                ReadStep::Data(count)
+            }
+        }
+        Err(error) => {
+            let kind = error.kind();
+            if kind == ErrorKind::WouldBlock {
+                ReadStep::Blocked
+            } else if kind == ErrorKind::Interrupted {
+                ReadStep::Retry
+            } else {
+                ReadStep::Failed
+            }
+        }
+    }
+}
+
+fn flush_conn(conn: &mut Conn) -> FlushResult {
+    while conn.out_pos < conn.out.len() {
+        let pending = conn.out.as_slice().split_at(conn.out_pos).1;
+        let step = write_pending(&mut conn.stream, pending);
+        match step {
+            WriteStep::Wrote(count) => {
+                let remaining = conn.out.len() - conn.out_pos;
+                if count > remaining {
+                    return FlushResult::Failed;
+                }
+                conn.out_pos += count;
+            }
+            WriteStep::Blocked => return FlushResult::Blocked,
+            WriteStep::Retry => continue,
+            WriteStep::Failed => return FlushResult::Failed,
+        }
+    }
+    if conn.file_remaining > 0 {
+        let out_raw = conn.stream.as_raw_fd();
+        if out_raw < 0 {
+            return FlushResult::Failed;
+        }
+        let in_raw = match &conn.file {
+            Some(file) => file.as_raw_fd(),
+            None => return FlushResult::Failed,
+        };
+        if in_raw < 0 {
+            return FlushResult::Failed;
+        }
+        while conn.file_remaining > 0 {
+            let chunk: usize = if conn.file_remaining > SENDFILE_MAX_CHUNK {
+                SENDFILE_MAX_CHUNK as usize
+            } else {
+                conn.file_remaining as usize
+            };
+            let sent = sendfile(out_raw as u32, in_raw as u32, None, chunk);
+            if sent > 0 {
+                let advanced = sent as u64;
+                if advanced > conn.file_remaining {
+                    return FlushResult::Failed;
+                }
+                conn.file_remaining -= advanced;
+            } else if sent == 0 {
+                return FlushResult::Failed;
+            } else if -sent == ERRNO_EINTR {
+                continue;
+            } else if -sent == ERRNO_EAGAIN {
+                return FlushResult::Blocked;
+            } else {
+                return FlushResult::Failed;
+            }
+        }
+    }
+    FlushResult::Done
+}
+
+fn reset_to_reading(conn: &mut Conn) {
+    conn.out.clear();
+    conn.out_pos = 0;
+    conn.file = None;
+    conn.file_remaining = 0;
+    conn.close_after = false;
+    conn.phase = Phase::Reading;
+    conn.started = Instant::now();
+}
+
+fn begin_writing(epfd: u32, slot: usize, conn: &mut Conn, keep: bool) -> Progress {
+    conn.close_after = !keep;
+    conn.phase = Phase::Writing;
+    conn.started = Instant::now();
+    match flush_conn(conn) {
+        FlushResult::Done => {
+            if conn.close_after {
+                Progress::Close
+            } else {
+                reset_to_reading(conn);
+                Progress::Continue
+            }
+        }
+        FlushResult::Blocked => {
+            if set_interest(epfd, slot, conn, EPOLLOUT) {
+                Progress::Blocked
+            } else {
+                Progress::Close
+            }
+        }
+        FlushResult::Failed => Progress::Close,
+    }
+}
+
+fn advance_writing(
+    shared: &Arc<Shared>,
+    epfd: u32,
+    slot: usize,
+    conn: &mut Conn,
+    scratch: &mut Scratch,
+) -> bool {
+    match flush_conn(conn) {
+        FlushResult::Done => {
+            if conn.close_after {
+                return false;
+            }
+            reset_to_reading(conn);
+            if !set_interest(epfd, slot, conn, EPOLLIN) {
+                return false;
+            }
+            if conn.input.len() > 0 {
+                return process_input(shared, epfd, slot, conn, scratch, false);
+            }
+            true
+        }
+        FlushResult::Blocked => true,
+        FlushResult::Failed => false,
+    }
 }
 
 fn push_header(head: &mut Vec<u8>, name: &[u8], value: &[u8]) {
@@ -153,11 +446,28 @@ fn push_status_line(head: &mut Vec<u8>, status: u16) {
     head.extend_from_slice(b"\r\n");
 }
 
-fn write_all(stream: &mut TcpStream, bytes: &[u8]) -> bool {
-    match stream.write_all(bytes) {
-        Ok(_) => true,
-        Err(_) => false,
+fn build_empty_response(out: &mut Vec<u8>, status: u16, extra_headers: &[u8]) {
+    out.clear();
+    push_status_line(out, status);
+    push_header(out, b"Server", b"Finito");
+    push_header(out, b"Content-Length", b"0");
+    if extra_headers.len() > 0 {
+        out.extend_from_slice(extra_headers);
     }
+    push_header(out, b"Connection", b"close");
+    out.extend_from_slice(b"\r\n");
+}
+
+fn build_416_response(out: &mut Vec<u8>, total: u64) {
+    out.clear();
+    push_status_line(out, 416);
+    push_header(out, b"Server", b"Finito");
+    push_header(out, b"Content-Length", b"0");
+    out.extend_from_slice(b"Content-Range: bytes */");
+    push_u64(out, total);
+    out.extend_from_slice(b"\r\n");
+    push_header(out, b"Connection", b"close");
+    out.extend_from_slice(b"\r\n");
 }
 
 fn status_of_parse_error(error: ParseError) -> u16 {
@@ -166,68 +476,6 @@ fn status_of_parse_error(error: ParseError) -> u16 {
         ParseError::MethodNotAllowed => 405,
         ParseError::UriTooLong => 414,
         ParseError::VersionNotSupported => 505,
-    }
-}
-
-fn send_empty(stream: &mut TcpStream, status: u16, extra_headers: &[u8], head: &mut Vec<u8>) {
-    head.clear();
-    push_status_line(head, status);
-    push_header(head, b"Server", b"Finito");
-    push_header(head, b"Content-Length", b"0");
-    if extra_headers.len() > 0 {
-        head.extend_from_slice(extra_headers);
-    }
-    push_header(head, b"Connection", b"close");
-    head.extend_from_slice(b"\r\n");
-    let _ = write_all(stream, head.as_slice());
-}
-
-fn send_416(stream: &mut TcpStream, total: u64, head: &mut Vec<u8>) {
-    head.clear();
-    push_status_line(head, 416);
-    push_header(head, b"Server", b"Finito");
-    push_header(head, b"Content-Length", b"0");
-    head.extend_from_slice(b"Content-Range: bytes */");
-    push_u64(head, total);
-    head.extend_from_slice(b"\r\n");
-    push_header(head, b"Connection", b"close");
-    head.extend_from_slice(b"\r\n");
-    let _ = write_all(stream, head.as_slice());
-}
-
-fn read_head(stream: &mut TcpStream, buffer: &mut Vec<u8>) -> HeadRead {
-    loop {
-        match find_head_end(buffer.as_slice()) {
-            Some(end) => return HeadRead::Complete(end),
-            None => {}
-        }
-        if buffer.len() > MAX_HEAD_BYTES {
-            return HeadRead::TooLarge;
-        }
-        let mut chunk: [u8; 4096] = [0; 4096];
-        match stream.read(&mut chunk) {
-            Ok(0) => {
-                if buffer.len() == 0 {
-                    return HeadRead::Closed;
-                } else {
-                    return HeadRead::Failed;
-                }
-            }
-            Ok(count) => {
-                if count > 4096 {
-                    return HeadRead::Failed;
-                }
-                let mut i = 0;
-                while i < count {
-                    buffer.push(chunk[i]);
-                    i += 1;
-                }
-                if buffer.len() > MAX_HEAD_BYTES {
-                    return HeadRead::TooLarge;
-                }
-            }
-            Err(_) => return HeadRead::Failed,
-        }
     }
 }
 
@@ -296,58 +544,120 @@ fn confined_path(root: &str, relative: &str, path: &mut String) -> Result<(), u1
     Ok(())
 }
 
-/// Handles one parsed request. Returns true when the connection may be reused.
-/// `force_close` announces `Connection: close` on this response.
-fn respond(
-    stream: &mut TcpStream,
+/// Fills `out` with `base + suffix` and reports whether that path is a regular file that
+/// is not a symbolic link. Used to detect precompressed `.br` / `.gz` sidecars.
+fn usable_sidecar(base: &str, suffix: &str, out: &mut String) -> bool {
+    out.clear();
+    out.push_str(base);
+    out.push_str(suffix);
+    match symlink_metadata(out.as_str()) {
+        Ok(metadata) => !metadata.is_symlink() && metadata.is_file(),
+        Err(_) => false,
+    }
+}
+
+/// Prepares one response into `conn.out` (head plus at most `BUFFER_SIZE` body bytes) or
+/// arms the sendfile path by storing the open file and remaining byte count in `conn`.
+/// HTTP-level failures produce an error response with `Connection: close`; only internal
+/// file read/seek failures return `Prepared::Close` without a response.
+fn prepare_response(
     root: &str,
     request: &Request,
     force_close: bool,
-    buffers: &mut WorkerBuffers,
-) -> bool {
+    conn: &mut Conn,
+    scratch: &mut Scratch,
+) -> Prepared {
+    conn.out.clear();
+    conn.out_pos = 0;
+    conn.file = None;
+    conn.file_remaining = 0;
+
     let url = match normalize_url_path(request.target.as_str()) {
         Ok(value) => value,
         Err(_) => {
-            send_empty(stream, 400, b"", &mut buffers.head);
-            return false;
+            build_empty_response(&mut conn.out, 400, b"");
+            return Prepared::Respond { keep: false };
         }
     };
 
-    buffers.relative.clear();
+    scratch.relative.clear();
     if url.relative.len() == 0 || url.trailing_slash {
         if url.relative.len() > 0 {
-            buffers.relative.push_str(url.relative.as_str());
-            buffers.relative.push('/');
+            scratch.relative.push_str(url.relative.as_str());
+            scratch.relative.push('/');
         }
-        buffers.relative.push_str("index.html");
+        scratch.relative.push_str("index.html");
     } else {
-        buffers.relative.push_str(url.relative.as_str());
+        scratch.relative.push_str(url.relative.as_str());
     }
 
-    match confined_path(root, buffers.relative.as_str(), &mut buffers.path) {
+    match confined_path(root, scratch.relative.as_str(), &mut scratch.path) {
         Ok(_) => {}
         Err(status) => {
-            send_empty(stream, status, b"", &mut buffers.head);
-            return false;
+            build_empty_response(&mut conn.out, status, b"");
+            return Prepared::Respond { keep: false };
         }
     }
-    let mut file = match File::open(buffers.path.as_str()) {
+    let mut selected: u8 = 0;
+    match &request.accept_encoding {
+        Some(value) => {
+            let offer = parse_accept_encoding(value.as_str());
+            if offer.prefer_brotli {
+                if offer.brotli && usable_sidecar(scratch.path.as_str(), ".br", &mut scratch.sidecar) {
+                    selected = 1;
+                }
+                if selected == 0
+                    && offer.gzip
+                    && usable_sidecar(scratch.path.as_str(), ".gz", &mut scratch.sidecar)
+                {
+                    selected = 2;
+                }
+            } else {
+                if offer.gzip && usable_sidecar(scratch.path.as_str(), ".gz", &mut scratch.sidecar) {
+                    selected = 2;
+                }
+                if selected == 0
+                    && offer.brotli
+                    && usable_sidecar(scratch.path.as_str(), ".br", &mut scratch.sidecar)
+                {
+                    selected = 1;
+                }
+            }
+        }
+        None => {}
+    }
+    let mut file = match File::open(if selected == 0 {
+        scratch.path.as_str()
+    } else {
+        scratch.sidecar.as_str()
+    }) {
         Ok(value) => value,
         Err(_) => {
-            send_empty(stream, 404, b"", &mut buffers.head);
-            return false;
+            if selected != 0 {
+                selected = 0;
+                match File::open(scratch.path.as_str()) {
+                    Ok(value) => value,
+                    Err(_) => {
+                        build_empty_response(&mut conn.out, 404, b"");
+                        return Prepared::Respond { keep: false };
+                    }
+                }
+            } else {
+                build_empty_response(&mut conn.out, 404, b"");
+                return Prepared::Respond { keep: false };
+            }
         }
     };
     let metadata = match file.metadata() {
         Ok(value) => value,
         Err(_) => {
-            send_empty(stream, 404, b"", &mut buffers.head);
-            return false;
+            build_empty_response(&mut conn.out, 404, b"");
+            return Prepared::Respond { keep: false };
         }
     };
     if !metadata.is_file() {
-        send_empty(stream, 404, b"", &mut buffers.head);
-        return false;
+        build_empty_response(&mut conn.out, 404, b"");
+        return Prepared::Respond { keep: false };
     }
 
     let total = metadata.len();
@@ -356,21 +666,28 @@ fn respond(
         Err(_) => 0,
     };
     let now = now_unix();
-    buffers.etag.clear();
-    buffers.etag.push(b'"');
-    push_u64(&mut buffers.etag, total);
-    buffers.etag.push(b'-');
-    push_u64(&mut buffers.etag, modified);
-    buffers.etag.push(b'"');
-    let mime = content_type(buffers.path.as_str());
+    scratch.etag.clear();
+    scratch.etag.push(b'"');
+    push_u64(&mut scratch.etag, total);
+    scratch.etag.push(b'-');
+    push_u64(&mut scratch.etag, modified);
+    scratch.etag.push(b'"');
+    let mime = content_type(scratch.path.as_str());
     let keep = request.keep_alive && !force_close;
+    let encoding_header: &[u8] = if selected == 1 {
+        b"br"
+    } else if selected == 2 {
+        b"gzip"
+    } else {
+        b""
+    };
 
     let mut inm_present = false;
     let mut not_modified = false;
     match &request.if_none_match {
         Some(value) => {
             inm_present = true;
-            if etag_matches_bytes(value.as_str(), buffers.etag.as_slice()) {
+            if etag_matches_bytes(value.as_str(), scratch.etag.as_slice()) {
                 not_modified = true;
             }
         }
@@ -393,16 +710,20 @@ fn respond(
     let connection_value: &[u8] = if keep { b"keep-alive" } else { b"close" };
 
     if not_modified {
-        buffers.head.clear();
-        buffers.head.extend_from_slice(b"HTTP/1.1 304 Not Modified\r\n");
-        push_date_header(&mut buffers.head, b"Date", now);
-        push_header(&mut buffers.head, b"Server", b"Finito");
-        push_header(&mut buffers.head, b"ETag", buffers.etag.as_slice());
-        push_date_header(&mut buffers.head, b"Last-Modified", modified);
-        push_header(&mut buffers.head, b"Cache-Control", b"public, max-age=60");
-        push_header(&mut buffers.head, b"Connection", connection_value);
-        buffers.head.extend_from_slice(b"\r\n");
-        return write_all(stream, buffers.head.as_slice());
+        conn.out.clear();
+        conn.out.extend_from_slice(b"HTTP/1.1 304 Not Modified\r\n");
+        push_date_header(&mut conn.out, b"Date", now);
+        push_header(&mut conn.out, b"Server", b"Finito");
+        push_header(&mut conn.out, b"ETag", scratch.etag.as_slice());
+        push_date_header(&mut conn.out, b"Last-Modified", modified);
+        push_header(&mut conn.out, b"Cache-Control", b"public, max-age=60");
+        push_header(&mut conn.out, b"Vary", b"Accept-Encoding");
+        if selected != 0 {
+            push_header(&mut conn.out, b"Content-Encoding", encoding_header);
+        }
+        push_header(&mut conn.out, b"Connection", connection_value);
+        conn.out.extend_from_slice(b"\r\n");
+        return Prepared::Respond { keep };
     }
 
     let mut partial = false;
@@ -421,346 +742,481 @@ fn respond(
                 range_last = last;
             }
             RangeResult::Unsatisfiable => {
-                send_416(stream, total, &mut buffers.head);
-                return false;
+                build_416_response(&mut conn.out, total);
+                return Prepared::Respond { keep: false };
             }
         },
         None => {}
     }
 
-    buffers.head.clear();
+    conn.out.clear();
     if partial {
-        buffers.head.extend_from_slice(b"HTTP/1.1 206 Partial Content\r\n");
+        conn.out.extend_from_slice(b"HTTP/1.1 206 Partial Content\r\n");
     } else {
-        buffers.head.extend_from_slice(b"HTTP/1.1 200 OK\r\n");
+        conn.out.extend_from_slice(b"HTTP/1.1 200 OK\r\n");
     }
-    push_date_header(&mut buffers.head, b"Date", now);
-    push_header(&mut buffers.head, b"Server", b"Finito");
-    push_header(&mut buffers.head, b"Content-Type", mime.as_bytes());
-    push_length_header(&mut buffers.head, length);
-    push_header(&mut buffers.head, b"Accept-Ranges", b"bytes");
-    push_header(&mut buffers.head, b"ETag", buffers.etag.as_slice());
-    push_date_header(&mut buffers.head, b"Last-Modified", modified);
-    push_header(&mut buffers.head, b"Cache-Control", b"public, max-age=60");
+    push_date_header(&mut conn.out, b"Date", now);
+    push_header(&mut conn.out, b"Server", b"Finito");
+    push_header(&mut conn.out, b"Content-Type", mime.as_bytes());
+    push_length_header(&mut conn.out, length);
+    push_header(&mut conn.out, b"Accept-Ranges", b"bytes");
+    push_header(&mut conn.out, b"ETag", scratch.etag.as_slice());
+    push_date_header(&mut conn.out, b"Last-Modified", modified);
+    push_header(&mut conn.out, b"Cache-Control", b"public, max-age=60");
+    push_header(&mut conn.out, b"Vary", b"Accept-Encoding");
+    if selected != 0 {
+        push_header(&mut conn.out, b"Content-Encoding", encoding_header);
+    }
     if partial {
-        buffers.head.extend_from_slice(b"Content-Range: bytes ");
-        push_u64(&mut buffers.head, range_first);
-        buffers.head.push(b'-');
-        push_u64(&mut buffers.head, range_last);
-        buffers.head.push(b'/');
-        push_u64(&mut buffers.head, total);
-        buffers.head.extend_from_slice(b"\r\n");
+        conn.out.extend_from_slice(b"Content-Range: bytes ");
+        push_u64(&mut conn.out, range_first);
+        conn.out.push(b'-');
+        push_u64(&mut conn.out, range_last);
+        conn.out.push(b'/');
+        push_u64(&mut conn.out, total);
+        conn.out.extend_from_slice(b"\r\n");
     }
-    push_header(&mut buffers.head, b"Connection", connection_value);
-    buffers.head.extend_from_slice(b"\r\n");
+    push_header(&mut conn.out, b"Connection", connection_value);
+    conn.out.extend_from_slice(b"\r\n");
 
     if request.method == Method::Head {
-        return write_all(stream, buffers.head.as_slice());
+        return Prepared::Respond { keep };
     }
     if length == 0 {
-        return write_all(stream, buffers.head.as_slice());
+        return Prepared::Respond { keep };
     }
 
     if start > 0 {
         match file.seek(SeekFrom::Start(start)) {
             Ok(_) => {}
-            Err(_) => return false,
+            Err(_) => return Prepared::Close,
         }
     }
 
     if length <= BUFFER_SIZE as u64 {
         let want = length as usize;
-        if buffers.body.len() < want {
-            buffers.body.resize(want, 0);
-        }
+        let head_len = conn.out.len();
+        let total_len = head_len + want;
+        conn.out.resize(total_len, 0);
         let mut filled = 0;
         while filled < want {
-            let count = match file.read(&mut buffers.body.as_mut_slice()[filled..want]) {
-                Ok(0) => return false,
+            let count = match file.read(&mut conn.out.as_mut_slice()[head_len + filled..total_len])
+            {
+                Ok(0) => return Prepared::Close,
                 Ok(value) => value,
-                Err(_) => return false,
+                Err(_) => return Prepared::Close,
             };
             if count > want - filled {
-                return false;
+                return Prepared::Close;
             }
             filled += count;
         }
-        let head_slice = buffers.head.as_slice();
-        let body_slice = buffers.body.as_slice().split_at(filled).0;
-        let vectors = [IoSlice::new(head_slice), IoSlice::new(body_slice)];
-        let combined = head_slice.len() + body_slice.len();
-        match stream.write_vectored(&vectors) {
-            Ok(0) => return false,
-            Ok(count) => {
-                if count > combined {
-                    return false;
-                }
-                if count < combined {
-                    if count < head_slice.len() {
-                        if !write_all(stream, head_slice.split_at(count).1) {
-                            return false;
-                        }
-                        if !write_all(stream, body_slice) {
-                            return false;
-                        }
-                    } else {
-                        let body_done = count - head_slice.len();
-                        if body_done < body_slice.len() {
-                            if !write_all(stream, body_slice.split_at(body_done).1) {
-                                return false;
-                            }
-                        }
-                    }
-                }
-                true
-            }
-            Err(_) => false,
-        }
+        Prepared::Respond { keep }
     } else {
-        if !write_all(stream, buffers.head.as_slice()) {
-            return false;
-        }
-        let out_fd = stream.as_raw_fd();
-        let in_fd = file.as_raw_fd();
-        if out_fd < 0 || in_fd < 0 {
-            return false;
-        }
-        let mut remaining = length;
-        let mut sendfile_complete = true;
-        while remaining > 0 {
-            let chunk: usize = if remaining > SENDFILE_MAX_CHUNK {
-                SENDFILE_MAX_CHUNK as usize
-            } else {
-                remaining as usize
-            };
-            let sent = sendfile(out_fd as u32, in_fd as u32, None, chunk);
-            if sent > 0 {
-                let advanced = sent as u64;
-                if advanced > remaining {
-                    return false;
-                }
-                remaining -= advanced;
-            } else if sent == 0 {
-                sendfile_complete = false;
-                break;
-            } else if -sent == 4 {
-                continue;
-            } else {
-                sendfile_complete = false;
-                break;
-            }
-        }
-        if sendfile_complete {
-            return true;
-        }
-        while remaining > 0 {
-            let capacity: usize = if remaining > BUFFER_SIZE as u64 {
-                BUFFER_SIZE
-            } else {
-                remaining as usize
-            };
-            if buffers.body.len() < capacity {
-                buffers.body.resize(capacity, 0);
-            }
-            let count = match file.read(&mut buffers.body.as_mut_slice()[..capacity]) {
-                Ok(0) => return false,
-                Ok(value) => value,
-                Err(_) => return false,
-            };
-            if count > capacity {
-                return false;
-            }
-            if !write_all(stream, buffers.body.as_slice().split_at(count).0) {
-                return false;
-            }
-            remaining -= count as u64;
-        }
-        true
+        conn.file = Some(file);
+        conn.file_remaining = length;
+        Prepared::Respond { keep }
     }
 }
 
-fn serve_connection(
-    mut stream: TcpStream,
-    root: &str,
-    shutdown: &AtomicBool,
-    buffers: &mut WorkerBuffers,
-) {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
-    let _ = stream.set_nodelay(true);
-
-    buffers.request.clear();
-    let mut served: u32 = 0;
+fn process_input(
+    shared: &Arc<Shared>,
+    epfd: u32,
+    slot: usize,
+    conn: &mut Conn,
+    scratch: &mut Scratch,
+    eof: bool,
+) -> bool {
     loop {
-        if served >= 1000 {
-            break;
-        }
-        if shutdown.load(Ordering::Relaxed) {
-            break;
-        }
-        let head_end = match read_head(&mut stream, &mut buffers.request) {
-            HeadRead::Complete(end) => end,
-            HeadRead::TooLarge => {
-                send_empty(&mut stream, 431, b"", &mut buffers.head);
-                break;
+        let head_end_opt = find_head_end(conn.input.as_slice());
+        let too_large = match head_end_opt {
+            Some(end) => end > MAX_HEAD_BYTES,
+            None => conn.input.len() > MAX_HEAD_BYTES,
+        };
+        if too_large {
+            build_empty_response(&mut conn.out, 431, b"");
+            conn.out_pos = 0;
+            match begin_writing(epfd, slot, conn, false) {
+                Progress::Blocked => return true,
+                _ => return false,
             }
-            HeadRead::Closed => break,
-            HeadRead::Failed => break,
+        }
+        let head_end = match head_end_opt {
+            Some(end) => end,
+            None => return true,
         };
         let parsed = {
-            let head = buffers.request.as_slice().split_at(head_end).0;
+            let head = conn.input.as_slice().split_at(head_end).0;
             parse_head(head)
         };
-        if buffers.request.len() > head_end {
-            let rest_len = buffers.request.len() - head_end;
+        let rest_len = conn.input.len() - head_end;
+        if rest_len > 0 {
             let mut k = 0;
             while k < rest_len {
-                let byte = buffers.request.as_slice()[head_end + k];
-                buffers.request.as_mut_slice()[k] = byte;
+                let byte = conn.input.as_slice()[head_end + k];
+                conn.input.as_mut_slice()[k] = byte;
                 k += 1;
             }
-            buffers.request.truncate(rest_len);
+            conn.input.truncate(rest_len);
         } else {
-            buffers.request.clear();
+            conn.input.clear();
         }
-        served += 1;
+        conn.served += 1;
+        let force_close = conn.served >= 1000 || shared.shutdown.load(Ordering::Relaxed) || eof;
 
         match parsed {
             Err(error) => {
                 let status = status_of_parse_error(error);
                 if status == 405 {
-                    send_empty(&mut stream, status, b"Allow: GET, HEAD\r\n", &mut buffers.head);
+                    build_empty_response(&mut conn.out, status, b"Allow: GET, HEAD\r\n");
                 } else {
-                    send_empty(&mut stream, status, b"", &mut buffers.head);
+                    build_empty_response(&mut conn.out, status, b"");
+                }
+                conn.out_pos = 0;
+                match begin_writing(epfd, slot, conn, false) {
+                    Progress::Blocked => return true,
+                    _ => return false,
+                }
+            }
+            Ok(request) => {
+                let prepared = prepare_response(
+                    shared.root.as_str(),
+                    &request,
+                    force_close,
+                    conn,
+                    scratch,
+                );
+                match prepared {
+                    Prepared::Close => return false,
+                    Prepared::Respond { keep } => match begin_writing(epfd, slot, conn, keep) {
+                        Progress::Continue => {
+                            if conn.input.len() == 0 {
+                                return true;
+                            }
+                            continue;
+                        }
+                        Progress::Blocked => return true,
+                        Progress::Close => return false,
+                    },
+                }
+            }
+        }
+    }
+}
+
+fn handle_readable(
+    shared: &Arc<Shared>,
+    epfd: u32,
+    slot: usize,
+    conn: &mut Conn,
+    scratch: &mut Scratch,
+    hangup: bool,
+) -> bool {
+    let mut chunk: [u8; READ_CHUNK] = [0; READ_CHUNK];
+    let mut step = ReadStep::Retry;
+    loop {
+        match read_chunk(&mut conn.stream, chunk.as_mut_slice()) {
+            ReadStep::Retry => continue,
+            other => {
+                step = other;
+                break;
+            }
+        }
+    }
+    match step {
+        ReadStep::Data(count) => {
+            if count == 0 || count > READ_CHUNK {
+                return false;
+            }
+            let mut i = 0;
+            while i < count {
+                conn.input.push(chunk[i]);
+                i += 1;
+            }
+            conn.started = Instant::now();
+            if hangup {
+                let keep = process_input(shared, epfd, slot, conn, scratch, true);
+                if !keep {
+                    return false;
+                }
+                return conn.phase == Phase::Writing;
+            }
+            process_input(shared, epfd, slot, conn, scratch, false)
+        }
+        ReadStep::Eof => {
+            let has_head = match find_head_end(conn.input.as_slice()) {
+                Some(_) => true,
+                None => false,
+            };
+            if !has_head {
+                return false;
+            }
+            process_input(shared, epfd, slot, conn, scratch, true)
+        }
+        ReadStep::Blocked => {
+            if hangup {
+                false
+            } else {
+                true
+            }
+        }
+        ReadStep::Failed => false,
+        ReadStep::Retry => true,
+    }
+}
+
+fn handle_conn_event(
+    shared: &Arc<Shared>,
+    epfd: u32,
+    slot: usize,
+    flags: u32,
+    conn: &mut Conn,
+    scratch: &mut Scratch,
+) -> bool {
+    if (flags & EPOLLERR) != 0 {
+        return false;
+    }
+    match conn.phase {
+        Phase::Writing => {
+            if (flags & EPOLLOUT) != 0 || (flags & EPOLLHUP) != 0 {
+                return advance_writing(shared, epfd, slot, conn, scratch);
+            }
+            true
+        }
+        Phase::Reading => {
+            if (flags & EPOLLIN) != 0 {
+                return handle_readable(shared, epfd, slot, conn, scratch, (flags & EPOLLHUP) != 0);
+            }
+            if (flags & EPOLLHUP) != 0 {
+                return false;
+            }
+            true
+        }
+    }
+}
+
+fn add_connection(shared: &Arc<Shared>, state: &mut LoopState, stream: TcpStream) {
+    if shared.shutdown.load(Ordering::Relaxed) {
+        return;
+    }
+    let mut slot: usize = state.conns.len();
+    match state.free_slots.pop() {
+        Some(value) => {
+            slot = value;
+        }
+        None => {
+            if slot >= MAX_CONNS_PER_LOOP {
+                return;
+            }
+            state.conns.push(None);
+        }
+    }
+    if slot >= state.conns.len() {
+        return;
+    }
+    let raw = stream.as_raw_fd();
+    if raw < 0 {
+        state.free_slots.push(slot);
+        return;
+    }
+    let token = (slot as u64) + 1;
+    let bytes = encode_event(EPOLLIN, token);
+    let answer = epoll_ctl_add(state.epfd, EPOLL_CTL_ADD, raw as u32, Some(bytes.as_slice()));
+    if answer != 0 {
+        state.free_slots.push(slot);
+        return;
+    }
+    let now = Instant::now();
+    state.conns[slot] = Some(Conn::new(stream, now));
+    state.active += 1;
+    shared.outstanding.fetch_add(1, Ordering::Relaxed);
+}
+
+fn accept_connections(shared: &Arc<Shared>, state: &mut LoopState) {
+    if shared.shutdown.load(Ordering::Relaxed) {
+        return;
+    }
+    let mut accepted = 0;
+    while accepted < ACCEPT_BATCH_LIMIT {
+        let result = state.listener.accept();
+        match result {
+            Ok((stream, _peer)) => {
+                let _ = stream.set_nonblocking(true);
+                let _ = stream.set_nodelay(true);
+                add_connection(shared, state, stream);
+                accepted += 1;
+            }
+            Err(error) => {
+                let kind = error.kind();
+                if kind == ErrorKind::WouldBlock {
+                    break;
+                }
+                if kind == ErrorKind::Interrupted {
+                    continue;
                 }
                 break;
             }
-            Ok(request) => {
-                let force_close = served >= 1000 || shutdown.load(Ordering::Relaxed);
-                let keep = request.keep_alive;
-                let may_continue = respond(&mut stream, root, &request, force_close, buffers);
-                if !may_continue || !keep || force_close {
-                    break;
-                }
-            }
         }
     }
 }
 
-fn worker_main(pool: Arc<Pool>) {
-    let mut buffers = WorkerBuffers::new();
-    let mut fresh = true;
+fn close_slot(shared: &Arc<Shared>, state: &mut LoopState, slot: usize) {
+    let taken = state.conns[slot].take();
+    match taken {
+        Some(conn) => {
+            let raw = conn.stream.as_raw_fd();
+            if raw >= 0 {
+                let _ = epoll_ctl_del(state.epfd, EPOLL_CTL_DEL, raw as u32);
+            }
+            state.free_slots.push(slot);
+            if state.active > 0 {
+                state.active -= 1;
+            }
+            shared.outstanding.fetch_sub(1, Ordering::Relaxed);
+        }
+        None => {}
+    }
+}
+
+fn handle_event(shared: &Arc<Shared>, state: &mut LoopState, flags: u32, token: u64) {
+    if token == 0 {
+        accept_connections(shared, state);
+        return;
+    }
+    let slot_value = token - 1;
+    let conn_count = state.conns.len() as u64;
+    if slot_value >= conn_count {
+        return;
+    }
+    let slot = slot_value as usize;
+    if slot >= state.conns.len() {
+        return;
+    }
+    let taken = state.conns[slot].take();
+    let mut conn = match taken {
+        Some(value) => value,
+        None => return,
+    };
+    let epfd = state.epfd;
+    let keep = handle_conn_event(shared, epfd, slot, flags, &mut conn, &mut state.scratch);
+    if keep {
+        if slot < state.conns.len() {
+            state.conns[slot] = Some(conn);
+        }
+    } else {
+        let raw = conn.stream.as_raw_fd();
+        if raw >= 0 {
+            let _ = epoll_ctl_del(state.epfd, EPOLL_CTL_DEL, raw as u32);
+        }
+        state.free_slots.push(slot);
+        if state.active > 0 {
+            state.active -= 1;
+        }
+        shared.outstanding.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+fn sweep_timeouts(shared: &Arc<Shared>, state: &mut LoopState, now: Instant) {
+    let mut slot = 0;
+    while slot < state.conns.len() {
+        let expired = match &state.conns[slot] {
+            Some(conn) => conn.expired(now),
+            None => false,
+        };
+        if expired {
+            close_slot(shared, state, slot);
+        }
+        slot += 1;
+    }
+}
+
+fn close_idle_connections(shared: &Arc<Shared>, state: &mut LoopState) {
+    let mut slot = 0;
+    while slot < state.conns.len() {
+        let idle = match &state.conns[slot] {
+            Some(conn) => conn.phase == Phase::Reading,
+            None => false,
+        };
+        if idle {
+            close_slot(shared, state, slot);
+        }
+        slot += 1;
+    }
+}
+
+fn loop_main(shared: Arc<Shared>, listener: TcpListener) {
+    let answer = epoll_create1(0);
+    if answer <= 0 {
+        return;
+    }
+    let epfd = answer as u32;
+    match listener.set_nonblocking(true) {
+        Ok(_) => {}
+        Err(_) => return,
+    }
+    let listener_raw = listener.as_raw_fd();
+    if listener_raw < 0 {
+        return;
+    }
+    let exclusive = encode_event(EPOLLIN | EPOLLEXCLUSIVE, 0);
+    let mut registered = epoll_ctl_add(
+        epfd,
+        EPOLL_CTL_ADD,
+        listener_raw as u32,
+        Some(exclusive.as_slice()),
+    );
+    if registered != 0 {
+        let plain = encode_event(EPOLLIN, 0);
+        registered = epoll_ctl_add(epfd, EPOLL_CTL_ADD, listener_raw as u32, Some(plain.as_slice()));
+    }
+    if registered != 0 {
+        return;
+    }
+
+    let mut state = LoopState {
+        epfd,
+        listener,
+        conns: Vec::new(),
+        free_slots: Vec::new(),
+        active: 0,
+        scratch: Scratch::new(),
+    };
+    let mut events: [u8; MAX_EVENTS * EVENT_SIZE] = [0; MAX_EVENTS * EVENT_SIZE];
+
     loop {
-        let next_job;
-        {
-            let mut guard = match lock_state(&pool) {
-                Some(value) => value,
-                None => return,
+        let wait_answer = epoll_wait(
+            epfd,
+            events.as_mut_slice(),
+            MAX_EVENTS as u32,
+            EPOLL_TIMEOUT_MILLIS,
+        );
+        if wait_answer > 0 {
+            let answer_usize = wait_answer as usize;
+            let count = if answer_usize > MAX_EVENTS {
+                MAX_EVENTS
+            } else {
+                answer_usize
             };
-            if fresh {
-                fresh = false;
-                if guard.spawning > 0 {
-                    guard.spawning -= 1;
+            let mut index = 0;
+            while index < count {
+                let base = index * EVENT_SIZE;
+                if base + EVENT_SIZE <= events.len() {
+                    let flags = event_flags(events.as_slice(), base);
+                    let token = event_token(events.as_slice(), base);
+                    handle_event(&shared, &mut state, flags, token);
                 }
+                index += 1;
             }
-            guard.idle_workers += 1;
-            let mut leave = false;
-            while guard.jobs.is_empty() && !guard.shutting_down {
-                if guard.idle_workers > MAX_IDLE_WORKERS {
-                    leave = true;
-                    break;
-                }
-                match pool
-                    .ready
-                    .wait_timeout(guard, Duration::from_millis(WORKER_IDLE_TIMEOUT_MILLIS))
-                {
-                    Ok(pair) => {
-                        let timed_out = pair.1.timed_out();
-                        guard = pair.0;
-                        if timed_out && guard.jobs.is_empty() {
-                            leave = true;
-                            break;
-                        }
-                    }
-                    Err(_) => {
-                        // The dialect's mutexes are never poisoned (panics abort), so this
-                        // branch is unreachable; exit the worker without touching state.
-                        return;
-                    }
-                }
-            }
-            guard.idle_workers -= 1;
-            if leave || guard.jobs.is_empty() {
-                guard.total_workers -= 1;
-                if guard.idle_workers > MAX_IDLE_WORKERS {
-                    pool.ready.notify_all();
-                }
+        }
+        let now = Instant::now();
+        sweep_timeouts(&shared, &mut state, now);
+        if shared.shutdown.load(Ordering::Relaxed) {
+            close_idle_connections(&shared, &mut state);
+            if state.active == 0 {
                 return;
             }
-            next_job = guard.jobs.pop_front();
-            pool.space.notify_one();
-        }
-        let stream = match next_job {
-            Some(value) => value,
-            None => continue,
-        };
-        serve_connection(stream, pool.root.as_str(), &pool.shutdown, &mut buffers);
-        pool.outstanding.fetch_sub(1, Ordering::Relaxed);
-    }
-}
-
-fn acceptor_main(listener: TcpListener, pool: Arc<Pool>) {
-    loop {
-        let stream = match listener.accept() {
-            Ok((accepted, _peer)) => accepted,
-            Err(_) => {
-                if pool.shutdown.load(Ordering::Relaxed) {
-                    return;
-                }
-                thread::sleep(Duration::from_millis(10));
-                continue;
-            }
-        };
-
-        let mut spawn_worker = false;
-        {
-            let mut guard = match lock_state(&pool) {
-                Some(value) => value,
-                None => return,
-            };
-            while guard.jobs.len() >= QUEUE_CAP && !guard.shutting_down {
-                guard = match pool.space.wait(guard) {
-                    Ok(value) => value,
-                    Err(_) => return,
-                };
-            }
-            if guard.shutting_down {
-                return;
-            }
-            guard.jobs.push_back(stream);
-            pool.outstanding.fetch_add(1, Ordering::Relaxed);
-            if guard.jobs.len() > guard.idle_workers + guard.spawning
-                && guard.total_workers < MAX_WORKERS
-            {
-                guard.total_workers += 1;
-                guard.spawning += 1;
-                spawn_worker = true;
-            }
-            pool.ready.notify_one();
-        }
-        if spawn_worker {
-            let worker_pool = pool.clone();
-            thread::spawn_detached_with_stack(WORKER_STACK_BYTES, move || {
-                worker_main(worker_pool);
-            });
         }
     }
-}
-
-fn spawn_acceptor(listener: TcpListener, pool: Arc<Pool>) {
-    thread::spawn_detached_with_stack(ACCEPTOR_STACK_BYTES, move || {
-        acceptor_main(listener, pool);
-    });
 }
 
 fn main() -> io::Result<()> {
@@ -785,18 +1241,13 @@ fn main() -> io::Result<()> {
     // the parent's signal mask.
     let signals = Signals::new(&[Signal::Interrupt, Signal::Terminate, Signal::Hangup])?;
     let listener = TcpListener::bind(address.as_str())?;
+    match listener.set_nonblocking(true) {
+        Ok(_) => {}
+        Err(error) => return Err(error),
+    }
     println!("Finito listening on {} serving {}", address, root);
 
-    let pool = Arc::new(Pool {
-        state: Mutex::new(PoolState {
-            jobs: VecDeque::with_capacity(QUEUE_CAP),
-            idle_workers: 0,
-            spawning: 0,
-            total_workers: 0,
-            shutting_down: false,
-        }),
-        ready: Condvar::new(),
-        space: Condvar::new(),
+    let shared = Arc::new(Shared {
         root: root.clone(),
         shutdown: AtomicBool::new(false),
         outstanding: AtomicUsize::new(0),
@@ -806,42 +1257,40 @@ fn main() -> io::Result<()> {
         Ok(value) => value.get(),
         Err(_) => 1,
     };
-    let acceptors = if cpus > MAX_ACCEPTORS {
-        MAX_ACCEPTORS
+    let loops = if cpus > MAX_LOOPS {
+        MAX_LOOPS
     } else if cpus < 1 {
         1
     } else {
         cpus
     };
     let mut index = 1;
-    while index < acceptors {
+    while index < loops {
         match listener.try_clone() {
-            Ok(extra) => {
-                spawn_acceptor(extra, pool.clone());
+            Ok(cloned) => {
+                let shared_loop = shared.clone();
+                thread::spawn_detached_with_stack(LOOP_STACK_BYTES, move || {
+                    loop_main(shared_loop, cloned);
+                });
             }
             Err(_) => break,
         }
         index += 1;
     }
-    spawn_acceptor(listener, pool.clone());
+    let shared_loop = shared.clone();
+    thread::spawn_detached_with_stack(LOOP_STACK_BYTES, move || {
+        loop_main(shared_loop, listener);
+    });
 
     match signals.wait() {
         Ok(_) => {}
         Err(_) => {}
     }
 
-    pool.shutdown.store(true, Ordering::SeqCst);
-    match lock_state(&pool) {
-        Some(mut guard) => {
-            guard.shutting_down = true;
-        }
-        None => {}
-    }
-    pool.ready.notify_all();
-    pool.space.notify_all();
+    shared.shutdown.store(true, Ordering::SeqCst);
 
     let mut waited: u32 = 0;
-    while waited < SHUTDOWN_POLLS && pool.outstanding.load(Ordering::Relaxed) > 0 {
+    while waited < SHUTDOWN_POLLS && shared.outstanding.load(Ordering::Relaxed) > 0 {
         thread::sleep(Duration::from_millis(SHUTDOWN_POLL_MILLIS));
         waited += 1;
     }

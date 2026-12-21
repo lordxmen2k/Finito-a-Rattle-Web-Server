@@ -226,6 +226,35 @@ def ab_table(lines, raw_dir):
     lines.append("")
 
 
+def cold_table(lines, raw_dir):
+    lines.append("## Cold-cache GET latency (posix_fadvise eviction before each request)")
+    lines.append("")
+    lines.append("| Server | File | Size | Median TTFB | Median total | p95 total | OK/iterations |")
+    lines.append("|---|---|---:|---:|---:|---:|---:|")
+    for server in STYLE_ORDER:
+        for name in ("1m.bin", "8m.bin"):
+            path = os.path.join(raw_dir, f"cold_{server}_{name}.json")
+            if not os.path.isfile(path):
+                lines.append(f"| {server} | {name} | - | - | - | - | - |")
+                continue
+            try:
+                with open(path, "r", encoding="utf-8") as handle:
+                    data = json.load(handle)
+            except (OSError, ValueError):
+                lines.append(f"| {server} | {name} | - | - | - | - | - |")
+                continue
+            def cold_fmt(value):
+                return "-" if value is None else f"{value:.2f} ms"
+            size = data.get("bytes")
+            size_txt = "-" if not size else f"{size / (1024 * 1024):.1f} MiB"
+            lines.append(
+                f"| {server} | {name} | {size_txt} | {cold_fmt(data.get('ttfb_ms_median'))} | "
+                f"{cold_fmt(data.get('total_ms_median'))} | {cold_fmt(data.get('total_ms_p95'))} | "
+                f"{data.get('ok', 0)}/{data.get('iterations', 0)} |"
+            )
+    lines.append("")
+
+
 def main():
     raw_dir = sys.argv[1] if len(sys.argv) > 1 else "/work/bench/raw"
     out_path = sys.argv[2] if len(sys.argv) > 2 else "/work/bench/summary.md"
@@ -242,6 +271,13 @@ def main():
     )
     wrk_table(lines, raw_dir, "Additional workloads", WORKLOADS)
     ab_table(lines, raw_dir)
+    wrk_table(
+        lines,
+        raw_dir,
+        "HTTP/1.0 keep-alive via multi-threaded load_client (1k.bin, c=100)",
+        [("1k.bin", "http10c", "1k.bin")],
+    )
+    cold_table(lines, raw_dir)
     md = "\n".join(lines)
     with open(out_path, "w", encoding="utf-8", newline="\n") as f:
         f.write(md)
