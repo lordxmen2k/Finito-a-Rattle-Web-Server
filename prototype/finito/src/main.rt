@@ -14,7 +14,7 @@
 #![dialect(Rust)]
 
 use std::env;
-use std::fs::{symlink_metadata, File};
+use std::fs::{metadata, read_to_string, symlink_metadata, File};
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::fd::AsRawFd;
@@ -24,30 +24,30 @@ use std::os::linux::{
 use std::process;
 use std::signal::{Signal, Signals};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use finito_core::{
-    content_type, etag_matches_bytes, find_head_end, normalize_url_path, parse_accept_encoding,
-    parse_head, parse_http_date, parse_range, push_http_date, reason_phrase, Method, ParseError,
-    RangeResult, Request, MAX_HEAD_BYTES,
+    content_type, etag_matches_bytes, find_head_end, normalize_url_path_limited,
+    parse_accept_encoding, parse_cli, parse_config, parse_head_limited, parse_http_date,
+    parse_range, push_http_date, reason_phrase, resolve_settings, usage_text, version_text,
+    FileConfig, Method, ParseError, RangeResult, Request, Settings,
 };
+
+const VERSION: &str = "0.2.0";
 
 const BUFFER_SIZE: usize = 65536;
 const READ_CHUNK: usize = 8192;
 const MAX_EVENTS: usize = 256;
 const EVENT_SIZE: usize = 12;
 const EPOLL_TIMEOUT_MILLIS: u32 = 100;
-const MAX_LOOPS: usize = 8;
-const MAX_CONNS_PER_LOOP: usize = 4096;
 const ACCEPT_BATCH_LIMIT: usize = 64;
 const LOOP_STACK_BYTES: usize = 1024 * 1024;
-const READ_TIMEOUT_SECS: u64 = 10;
-const WRITE_TIMEOUT_SECS: u64 = 30;
 const SHUTDOWN_POLLS: u32 = 200;
 const SHUTDOWN_POLL_MILLIS: u64 = 10;
 const SENDFILE_MAX_CHUNK: u64 = 1073741824;
+const LISTENER_TOKEN_FLAG: u64 = 1 << 63;
 
 // epoll constants from <sys/epoll.h> on Linux.
 const EPOLL_CTL_ADD: u32 = 1;
@@ -100,12 +100,12 @@ impl Conn {
         }
     }
 
-    fn expired(&self, now: Instant) -> bool {
-        let limit = match self.phase {
-            Phase::Reading => READ_TIMEOUT_SECS,
-            Phase::Writing => WRITE_TIMEOUT_SECS,
+    fn expired(&self, now: Instant, read_timeout_ms: u64, write_timeout_ms: u64) -> bool {
+        let limit_ms = match self.phase {
+            Phase::Reading => read_timeout_ms,
+            Phase::Writing => write_timeout_ms,
         };
-        now.duration_since(self.started).as_secs() >= limit
+        now.duration_since(self.started).as_millis() >= (limit_ms as u128)
     }
 }
 
@@ -127,15 +127,28 @@ impl Scratch {
     }
 }
 
-struct Shared {
+struct RuntimeConfig {
     root: String,
+    index_file: String,
+    max_head_bytes: usize,
+    max_target_bytes: usize,
+    keepalive_requests: u32,
+    read_timeout_ms: u64,
+    write_timeout_ms: u64,
+    max_connections_per_loop: usize,
+    metrics_path: String,
+    server_header: bool,
+}
+
+struct Shared {
+    config: RwLock<RuntimeConfig>,
     shutdown: AtomicBool,
     outstanding: AtomicUsize,
 }
 
 struct LoopState {
     epfd: u32,
-    listener: TcpListener,
+    listeners: Vec<TcpListener>,
     conns: Vec<Option<Conn>>,
     free_slots: Vec<usize>,
     active: usize,
@@ -446,10 +459,16 @@ fn push_status_line(head: &mut Vec<u8>, status: u16) {
     head.extend_from_slice(b"\r\n");
 }
 
-fn build_empty_response(out: &mut Vec<u8>, status: u16, extra_headers: &[u8]) {
+fn push_server_header(head: &mut Vec<u8>, include_server: bool) {
+    if include_server {
+        push_header(head, b"Server", b"Finito");
+    }
+}
+
+fn build_empty_response(out: &mut Vec<u8>, status: u16, extra_headers: &[u8], include_server: bool) {
     out.clear();
     push_status_line(out, status);
-    push_header(out, b"Server", b"Finito");
+    push_server_header(out, include_server);
     push_header(out, b"Content-Length", b"0");
     if extra_headers.len() > 0 {
         out.extend_from_slice(extra_headers);
@@ -458,10 +477,10 @@ fn build_empty_response(out: &mut Vec<u8>, status: u16, extra_headers: &[u8]) {
     out.extend_from_slice(b"\r\n");
 }
 
-fn build_416_response(out: &mut Vec<u8>, total: u64) {
+fn build_416_response(out: &mut Vec<u8>, total: u64, include_server: bool) {
     out.clear();
     push_status_line(out, 416);
-    push_header(out, b"Server", b"Finito");
+    push_server_header(out, include_server);
     push_header(out, b"Content-Length", b"0");
     out.extend_from_slice(b"Content-Range: bytes */");
     push_u64(out, total);
@@ -482,7 +501,12 @@ fn status_of_parse_error(error: ParseError) -> u16 {
 /// Resolves a normalized relative path under `root` without following any symbolic link,
 /// writing the result into `path`. The caller guarantees that `relative` is printable ASCII
 /// (normalize_url_path enforces it). Returns an HTTP status (403 for a link, 404 otherwise).
-fn confined_path(root: &str, relative: &str, path: &mut String) -> Result<(), u16> {
+fn confined_path(
+    root: &str,
+    index_file: &str,
+    relative: &str,
+    path: &mut String,
+) -> Result<(), u16> {
     path.clear();
     if relative.len() == 0 {
         return Err(404);
@@ -528,7 +552,8 @@ fn confined_path(root: &str, relative: &str, path: &mut String) -> Result<(), u1
         i = j + 1;
     }
     if is_dir {
-        path.push_str("/index.html");
+        path.push('/');
+        path.push_str(index_file);
         match symlink_metadata(path.as_str()) {
             Ok(metadata) => {
                 if metadata.is_symlink() {
@@ -561,7 +586,7 @@ fn usable_sidecar(base: &str, suffix: &str, out: &mut String) -> bool {
 /// HTTP-level failures produce an error response with `Connection: close`; only internal
 /// file read/seek failures return `Prepared::Close` without a response.
 fn prepare_response(
-    root: &str,
+    config: &RuntimeConfig,
     request: &Request,
     force_close: bool,
     conn: &mut Conn,
@@ -572,10 +597,10 @@ fn prepare_response(
     conn.file = None;
     conn.file_remaining = 0;
 
-    let url = match normalize_url_path(request.target.as_str()) {
+    let url = match normalize_url_path_limited(request.target.as_str(), config.max_target_bytes) {
         Ok(value) => value,
         Err(_) => {
-            build_empty_response(&mut conn.out, 400, b"");
+            build_empty_response(&mut conn.out, 400, b"", config.server_header);
             return Prepared::Respond { keep: false };
         }
     };
@@ -586,15 +611,20 @@ fn prepare_response(
             scratch.relative.push_str(url.relative.as_str());
             scratch.relative.push('/');
         }
-        scratch.relative.push_str("index.html");
+        scratch.relative.push_str(config.index_file.as_str());
     } else {
         scratch.relative.push_str(url.relative.as_str());
     }
 
-    match confined_path(root, scratch.relative.as_str(), &mut scratch.path) {
+    match confined_path(
+        config.root.as_str(),
+        config.index_file.as_str(),
+        scratch.relative.as_str(),
+        &mut scratch.path,
+    ) {
         Ok(_) => {}
         Err(status) => {
-            build_empty_response(&mut conn.out, status, b"");
+            build_empty_response(&mut conn.out, status, b"", config.server_header);
             return Prepared::Respond { keep: false };
         }
     }
@@ -638,12 +668,12 @@ fn prepare_response(
                 match File::open(scratch.path.as_str()) {
                     Ok(value) => value,
                     Err(_) => {
-                        build_empty_response(&mut conn.out, 404, b"");
+                        build_empty_response(&mut conn.out, 404, b"", config.server_header);
                         return Prepared::Respond { keep: false };
                     }
                 }
             } else {
-                build_empty_response(&mut conn.out, 404, b"");
+                build_empty_response(&mut conn.out, 404, b"", config.server_header);
                 return Prepared::Respond { keep: false };
             }
         }
@@ -651,12 +681,12 @@ fn prepare_response(
     let metadata = match file.metadata() {
         Ok(value) => value,
         Err(_) => {
-            build_empty_response(&mut conn.out, 404, b"");
+            build_empty_response(&mut conn.out, 404, b"", config.server_header);
             return Prepared::Respond { keep: false };
         }
     };
     if !metadata.is_file() {
-        build_empty_response(&mut conn.out, 404, b"");
+        build_empty_response(&mut conn.out, 404, b"", config.server_header);
         return Prepared::Respond { keep: false };
     }
 
@@ -713,7 +743,7 @@ fn prepare_response(
         conn.out.clear();
         conn.out.extend_from_slice(b"HTTP/1.1 304 Not Modified\r\n");
         push_date_header(&mut conn.out, b"Date", now);
-        push_header(&mut conn.out, b"Server", b"Finito");
+        push_server_header(&mut conn.out, config.server_header);
         push_header(&mut conn.out, b"ETag", scratch.etag.as_slice());
         push_date_header(&mut conn.out, b"Last-Modified", modified);
         push_header(&mut conn.out, b"Cache-Control", b"public, max-age=60");
@@ -742,7 +772,7 @@ fn prepare_response(
                 range_last = last;
             }
             RangeResult::Unsatisfiable => {
-                build_416_response(&mut conn.out, total);
+                build_416_response(&mut conn.out, total, config.server_header);
                 return Prepared::Respond { keep: false };
             }
         },
@@ -756,7 +786,7 @@ fn prepare_response(
         conn.out.extend_from_slice(b"HTTP/1.1 200 OK\r\n");
     }
     push_date_header(&mut conn.out, b"Date", now);
-    push_header(&mut conn.out, b"Server", b"Finito");
+    push_server_header(&mut conn.out, config.server_header);
     push_header(&mut conn.out, b"Content-Type", mime.as_bytes());
     push_length_header(&mut conn.out, length);
     push_header(&mut conn.out, b"Accept-Ranges", b"bytes");
@@ -828,13 +858,17 @@ fn process_input(
     eof: bool,
 ) -> bool {
     loop {
+        let cfg = match shared.config.read() {
+            Ok(value) => value,
+            Err(_) => return false,
+        };
         let head_end_opt = find_head_end(conn.input.as_slice());
         let too_large = match head_end_opt {
-            Some(end) => end > MAX_HEAD_BYTES,
-            None => conn.input.len() > MAX_HEAD_BYTES,
+            Some(end) => end > cfg.max_head_bytes,
+            None => conn.input.len() > cfg.max_head_bytes,
         };
         if too_large {
-            build_empty_response(&mut conn.out, 431, b"");
+            build_empty_response(&mut conn.out, 431, b"", cfg.server_header);
             conn.out_pos = 0;
             match begin_writing(epfd, slot, conn, false) {
                 Progress::Blocked => return true,
@@ -847,7 +881,7 @@ fn process_input(
         };
         let parsed = {
             let head = conn.input.as_slice().split_at(head_end).0;
-            parse_head(head)
+            parse_head_limited(head, cfg.max_target_bytes)
         };
         let rest_len = conn.input.len() - head_end;
         if rest_len > 0 {
@@ -862,15 +896,22 @@ fn process_input(
             conn.input.clear();
         }
         conn.served += 1;
-        let force_close = conn.served >= 1000 || shared.shutdown.load(Ordering::Relaxed) || eof;
+        let force_close = conn.served >= cfg.keepalive_requests
+            || shared.shutdown.load(Ordering::Relaxed)
+            || eof;
 
         match parsed {
             Err(error) => {
                 let status = status_of_parse_error(error);
                 if status == 405 {
-                    build_empty_response(&mut conn.out, status, b"Allow: GET, HEAD\r\n");
+                    build_empty_response(
+                        &mut conn.out,
+                        status,
+                        b"Allow: GET, HEAD\r\n",
+                        cfg.server_header,
+                    );
                 } else {
-                    build_empty_response(&mut conn.out, status, b"");
+                    build_empty_response(&mut conn.out, status, b"", cfg.server_header);
                 }
                 conn.out_pos = 0;
                 match begin_writing(epfd, slot, conn, false) {
@@ -879,13 +920,7 @@ fn process_input(
                 }
             }
             Ok(request) => {
-                let prepared = prepare_response(
-                    shared.root.as_str(),
-                    &request,
-                    force_close,
-                    conn,
-                    scratch,
-                );
+                let prepared = prepare_response(&*cfg, &request, force_close, conn, scratch);
                 match prepared {
                     Prepared::Close => return false,
                     Prepared::Respond { keep } => match begin_writing(epfd, slot, conn, keep) {
@@ -999,13 +1034,20 @@ fn add_connection(shared: &Arc<Shared>, state: &mut LoopState, stream: TcpStream
     if shared.shutdown.load(Ordering::Relaxed) {
         return;
     }
+    let max_conns = {
+        let cfg = match shared.config.read() {
+            Ok(value) => value,
+            Err(_) => return,
+        };
+        cfg.max_connections_per_loop
+    };
     let mut slot: usize = state.conns.len();
     match state.free_slots.pop() {
         Some(value) => {
             slot = value;
         }
         None => {
-            if slot >= MAX_CONNS_PER_LOOP {
+            if slot >= max_conns {
                 return;
             }
             state.conns.push(None);
@@ -1032,13 +1074,16 @@ fn add_connection(shared: &Arc<Shared>, state: &mut LoopState, stream: TcpStream
     shared.outstanding.fetch_add(1, Ordering::Relaxed);
 }
 
-fn accept_connections(shared: &Arc<Shared>, state: &mut LoopState) {
+fn accept_connections(shared: &Arc<Shared>, state: &mut LoopState, listener_index: usize) {
     if shared.shutdown.load(Ordering::Relaxed) {
+        return;
+    }
+    if listener_index >= state.listeners.len() {
         return;
     }
     let mut accepted = 0;
     while accepted < ACCEPT_BATCH_LIMIT {
-        let result = state.listener.accept();
+        let result = state.listeners[listener_index].accept();
         match result {
             Ok((stream, _peer)) => {
                 let _ = stream.set_nonblocking(true);
@@ -1079,8 +1124,12 @@ fn close_slot(shared: &Arc<Shared>, state: &mut LoopState, slot: usize) {
 }
 
 fn handle_event(shared: &Arc<Shared>, state: &mut LoopState, flags: u32, token: u64) {
+    if (token & LISTENER_TOKEN_FLAG) != 0 {
+        let listener_index = (token & (LISTENER_TOKEN_FLAG - 1)) as usize;
+        accept_connections(shared, state, listener_index);
+        return;
+    }
     if token == 0 {
-        accept_connections(shared, state);
         return;
     }
     let slot_value = token - 1;
@@ -1117,10 +1166,17 @@ fn handle_event(shared: &Arc<Shared>, state: &mut LoopState, flags: u32, token: 
 }
 
 fn sweep_timeouts(shared: &Arc<Shared>, state: &mut LoopState, now: Instant) {
+    let (read_ms, write_ms) = {
+        let cfg = match shared.config.read() {
+            Ok(value) => value,
+            Err(_) => return,
+        };
+        (cfg.read_timeout_ms, cfg.write_timeout_ms)
+    };
     let mut slot = 0;
     while slot < state.conns.len() {
         let expired = match &state.conns[slot] {
-            Some(conn) => conn.expired(now),
+            Some(conn) => conn.expired(now, read_ms, write_ms),
             None => false,
         };
         if expired {
@@ -1144,38 +1200,48 @@ fn close_idle_connections(shared: &Arc<Shared>, state: &mut LoopState) {
     }
 }
 
-fn loop_main(shared: Arc<Shared>, listener: TcpListener) {
+fn loop_main(shared: Arc<Shared>, listeners: Vec<TcpListener>) {
     let answer = epoll_create1(0);
     if answer <= 0 {
         return;
     }
     let epfd = answer as u32;
-    match listener.set_nonblocking(true) {
-        Ok(_) => {}
-        Err(_) => return,
-    }
-    let listener_raw = listener.as_raw_fd();
-    if listener_raw < 0 {
-        return;
-    }
-    let exclusive = encode_event(EPOLLIN | EPOLLEXCLUSIVE, 0);
-    let mut registered = epoll_ctl_add(
-        epfd,
-        EPOLL_CTL_ADD,
-        listener_raw as u32,
-        Some(exclusive.as_slice()),
-    );
-    if registered != 0 {
-        let plain = encode_event(EPOLLIN, 0);
-        registered = epoll_ctl_add(epfd, EPOLL_CTL_ADD, listener_raw as u32, Some(plain.as_slice()));
-    }
-    if registered != 0 {
-        return;
+    let mut listen_index = 0;
+    while listen_index < listeners.len() {
+        match listeners[listen_index].set_nonblocking(true) {
+            Ok(_) => {}
+            Err(_) => return,
+        }
+        let listener_raw = listeners[listen_index].as_raw_fd();
+        if listener_raw < 0 {
+            return;
+        }
+        let token = LISTENER_TOKEN_FLAG | (listen_index as u64);
+        let exclusive = encode_event(EPOLLIN | EPOLLEXCLUSIVE, token);
+        let mut registered = epoll_ctl_add(
+            epfd,
+            EPOLL_CTL_ADD,
+            listener_raw as u32,
+            Some(exclusive.as_slice()),
+        );
+        if registered != 0 {
+            let plain = encode_event(EPOLLIN, token);
+            registered = epoll_ctl_add(
+                epfd,
+                EPOLL_CTL_ADD,
+                listener_raw as u32,
+                Some(plain.as_slice()),
+            );
+        }
+        if registered != 0 {
+            return;
+        }
+        listen_index += 1;
     }
 
     let mut state = LoopState {
         epfd,
-        listener,
+        listeners,
         conns: Vec::new(),
         free_slots: Vec::new(),
         active: 0,
@@ -1219,67 +1285,153 @@ fn loop_main(shared: Arc<Shared>, listener: TcpListener) {
     }
 }
 
+fn read_settings(args: &[String]) -> Result<Settings, String> {
+    let cli = match parse_cli(args) {
+        Ok(value) => value,
+        Err(error) => return Err(error.message),
+    };
+    let mut file_cfg = FileConfig::default();
+    match &cli.config_path {
+        Some(path) => match read_to_string(path.as_str()) {
+            Ok(text) => match parse_config(text.as_str()) {
+                Ok(value) => file_cfg = value,
+                Err(error) => return Err(format!("line {}: {}", error.line, error.message)),
+            },
+            Err(_) => return Err(format!("cannot read config file '{}'", path.as_str())),
+        },
+        None => {}
+    }
+    let cpus = match thread::available_parallelism() {
+        Ok(value) => value.get(),
+        Err(_) => 1,
+    };
+    let settings = match resolve_settings(&file_cfg, &cli, cpus) {
+        Ok(value) => value,
+        Err(error) => {
+            if error.line > 0 {
+                return Err(format!("line {}: {}", error.line, error.message));
+            }
+            return Err(error.message);
+        }
+    };
+    match metadata(settings.root.as_str()) {
+        Ok(meta) => {
+            if !meta.is_dir() {
+                return Err(format!("root is not a directory: {}", settings.root.as_str()));
+            }
+        }
+        Err(_) => return Err(format!("root directory not found: {}", settings.root.as_str())),
+    }
+    Ok(settings)
+}
+
 fn main() -> io::Result<()> {
-    let args: Vec<String> = env::args().collect();
-    let mut root = String::new();
-    let mut address = String::new();
-    if args.len() >= 2 {
-        root.push_str(args[1].as_str());
-    } else {
-        root.push_str(".");
+    let raw_args: Vec<String> = env::args().collect();
+    let cli = match parse_cli(raw_args.as_slice()) {
+        Ok(value) => value,
+        Err(error) => {
+            eprintln!("finito: {}", error.message);
+            process::exit(2);
+        }
+    };
+    if cli.help {
+        println!("{}", usage_text());
+        process::exit(0);
     }
-    if args.len() >= 3 {
-        address.push_str(args[2].as_str());
-    } else {
-        address.push_str("127.0.0.1:8080");
+    if cli.version {
+        println!("{}", version_text(VERSION));
+        process::exit(0);
     }
-    while root.len() > 1 && root.as_bytes()[root.len() - 1] == b'/' {
-        root.pop();
+    let settings = match read_settings(raw_args.as_slice()) {
+        Ok(value) => value,
+        Err(message) => {
+            eprintln!("finito: {}", message);
+            process::exit(2);
+        }
+    };
+    if cli.check {
+        println!("config ok");
+        process::exit(0);
     }
 
     // Signals must be subscribed before the first thread starts: a new thread inherits
     // the parent's signal mask.
     let signals = Signals::new(&[Signal::Interrupt, Signal::Terminate, Signal::Hangup])?;
-    let listener = TcpListener::bind(address.as_str())?;
-    match listener.set_nonblocking(true) {
-        Ok(_) => {}
-        Err(error) => return Err(error),
+    let mut listeners: Vec<TcpListener> = Vec::new();
+    let mut bind_index = 0;
+    while bind_index < settings.binds.len() {
+        let address = settings.binds[bind_index].as_str();
+        match TcpListener::bind(address) {
+            Ok(listener) => match listener.set_nonblocking(true) {
+                Ok(_) => listeners.push(listener),
+                Err(error) => {
+                    eprintln!("finito: cannot configure listener {}: {}", address, error);
+                    process::exit(2);
+                }
+            },
+            Err(error) => {
+                eprintln!("finito: cannot bind {}: {}", address, error);
+                process::exit(2);
+            }
+        }
+        bind_index += 1;
     }
-    println!("Finito listening on {} serving {}", address, root);
+    let mut startup_index = 0;
+    while startup_index < settings.binds.len() {
+        println!(
+            "Finito {} listening on {} serving {}",
+            VERSION,
+            settings.binds[startup_index].as_str(),
+            settings.root.as_str()
+        );
+        startup_index += 1;
+    }
 
+    let runtime = RuntimeConfig {
+        root: settings.root.clone(),
+        index_file: settings.index_file.clone(),
+        max_head_bytes: settings.max_head_bytes,
+        max_target_bytes: settings.max_target_bytes,
+        keepalive_requests: settings.keepalive_requests,
+        read_timeout_ms: settings.read_timeout_ms,
+        write_timeout_ms: settings.write_timeout_ms,
+        max_connections_per_loop: settings.max_connections_per_loop,
+        metrics_path: settings.metrics_path.clone(),
+        server_header: settings.server_header,
+    };
     let shared = Arc::new(Shared {
-        root: root.clone(),
+        config: RwLock::new(runtime),
         shutdown: AtomicBool::new(false),
         outstanding: AtomicUsize::new(0),
     });
 
-    let cpus = match thread::available_parallelism() {
-        Ok(value) => value.get(),
-        Err(_) => 1,
-    };
-    let loops = if cpus > MAX_LOOPS {
-        MAX_LOOPS
-    } else if cpus < 1 {
-        1
-    } else {
-        cpus
-    };
     let mut index = 1;
-    while index < loops {
-        match listener.try_clone() {
-            Ok(cloned) => {
-                let shared_loop = shared.clone();
-                thread::spawn_detached_with_stack(LOOP_STACK_BYTES, move || {
-                    loop_main(shared_loop, cloned);
-                });
+    while index < settings.loops {
+        let mut cloned_listeners: Vec<TcpListener> = Vec::new();
+        let mut clone_ok = true;
+        let mut b = 0;
+        while b < listeners.len() {
+            match listeners[b].try_clone() {
+                Ok(cloned) => cloned_listeners.push(cloned),
+                Err(_) => {
+                    clone_ok = false;
+                    break;
+                }
             }
-            Err(_) => break,
+            b += 1;
         }
+        if !clone_ok {
+            break;
+        }
+        let shared_loop = shared.clone();
+        thread::spawn_detached_with_stack(LOOP_STACK_BYTES, move || {
+            loop_main(shared_loop, cloned_listeners);
+        });
         index += 1;
     }
     let shared_loop = shared.clone();
     thread::spawn_detached_with_stack(LOOP_STACK_BYTES, move || {
-        loop_main(shared_loop, listener);
+        loop_main(shared_loop, listeners);
     });
 
     match signals.wait() {

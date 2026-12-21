@@ -79,12 +79,22 @@ def make_root(base):
     return root
 
 
-def start_server(binary, root, port):
+def run_cli(binary, args, timeout=5):
+    return subprocess.run(
+        [binary] + args,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        timeout=timeout,
+    )
+
+
+def start_server_args(binary, args, ports=None):
     process = subprocess.Popen(
-        [binary, root, f"127.0.0.1:{port}"],
+        [binary] + args,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
     )
+    wait_ports = list(ports or [])
     deadline = time.time() + 10.0
     while time.time() < deadline:
         if process.poll() is not None:
@@ -92,13 +102,31 @@ def start_server(binary, root, port):
             raise RuntimeError(
                 f"server exited early: {process.returncode}\nstdout={out!r}\nstderr={err!r}"
             )
-        try:
-            probe = socket.create_connection(("127.0.0.1", port), timeout=0.5)
-            probe.close()
-            return process
-        except OSError:
-            time.sleep(0.05)
-    raise RuntimeError("server did not start listening")
+        if wait_ports:
+            probes = []
+            ready = True
+            for wait_port in wait_ports:
+                try:
+                    probes.append(
+                        socket.create_connection(("127.0.0.1", wait_port), timeout=0.5)
+                    )
+                except OSError:
+                    ready = False
+                    break
+            for probe in probes:
+                probe.close()
+            if ready:
+                return process
+        time.sleep(0.05)
+    process.kill()
+    out, err = process.communicate()
+    raise RuntimeError(
+        f"server did not start listening\nstdout={out!r}\nstderr={err!r}"
+    )
+
+
+def start_server(binary, root, port):
+    return start_server_args(binary, [root, f"127.0.0.1:{port}"], ports=[port])
 
 
 class Client:
@@ -557,6 +585,104 @@ def run_tests(binary):
                 thread.join()
             check(not failures, f"concurrency failures: {failures[:5]}")
             print("PASS 40 concurrent requests")
+
+            help_run = run_cli(binary, ["--help"])
+            check(
+                help_run.returncode == 0 and b"Usage" in help_run.stdout,
+                f"CLI --help rc={help_run.returncode} stdout={help_run.stdout[:80]!r}",
+            )
+            version_run = run_cli(binary, ["--version"])
+            check(
+                version_run.returncode == 0
+                and version_run.stdout.startswith(b"Finito "),
+                f"CLI --version rc={version_run.returncode} stdout={version_run.stdout[:80]!r}",
+            )
+            bad_flag = run_cli(binary, ["--bogus"])
+            check(
+                bad_flag.returncode != 0 and b"unknown option" in bad_flag.stderr,
+                f"CLI bad flag rc={bad_flag.returncode} stderr={bad_flag.stderr[:80]!r}",
+            )
+            cfg_path = os.path.join(base, "finito.conf")
+            extra_root = os.path.join(base, "extra_root")
+            os.makedirs(extra_root, exist_ok=True)
+            with open(os.path.join(extra_root, "custom.html"), "wb") as handle:
+                handle.write(b"custom index\n")
+            with open(cfg_path, "w", encoding="utf-8") as handle:
+                handle.write(
+                    f'root = "{extra_root}"\n'
+                    f'bind = "127.0.0.1:{free_port()}"\n'
+                    "index_file = custom.html\n"
+                    "server_header = false\n"
+                )
+            valid_check = run_cli(binary, ["--config", cfg_path, "--check"])
+            check(
+                valid_check.returncode == 0 and b"config ok" in valid_check.stdout,
+                f"CLI --check valid config rc={valid_check.returncode} "
+                f"stderr={valid_check.stderr[:80]!r}",
+            )
+            bad_cfg = os.path.join(base, "bad.conf")
+            with open(bad_cfg, "w", encoding="utf-8") as handle:
+                handle.write("bogus = 1\n")
+            bad_check = run_cli(binary, ["--config", bad_cfg, "--check"])
+            check(
+                bad_check.returncode != 0 and b"unknown key" in bad_check.stderr,
+                f"CLI --check rejects bad config rc={bad_check.returncode} "
+                f"stderr={bad_check.stderr[:80]!r}",
+            )
+            config_port = free_port()
+            with open(cfg_path, "w", encoding="utf-8") as handle:
+                handle.write(
+                    f'root = "{extra_root}"\n'
+                    f'bind = "127.0.0.1:{config_port}"\n'
+                    "index_file = custom.html\n"
+                    "server_header = false\n"
+                )
+            cfg_process = start_server_args(
+                binary, ["--config", cfg_path], ports=[config_port]
+            )
+            try:
+                status, headers, body = request(config_port, "/")
+                check(
+                    status == 200 and body == b"custom index\n",
+                    f"config file root and index_file status={status} body={body!r}",
+                )
+                check("server" not in headers, "server_header = false omits Server")
+            finally:
+                cfg_process.terminate()
+                cfg_process.communicate(timeout=5)
+
+            multi_port_a = free_port()
+            multi_port_b = free_port()
+            while multi_port_b == multi_port_a:
+                multi_port_b = free_port()
+            multi_cfg = os.path.join(base, "multi.conf")
+            with open(multi_cfg, "w", encoding="utf-8") as handle:
+                handle.write(
+                    f'root = "{extra_root}"\n'
+                    f'bind = "127.0.0.1:{multi_port_a}"\n'
+                    f'bind = "127.0.0.1:{multi_port_b}"\n'
+                    "index_file = custom.html\n"
+                )
+            multi_process = start_server_args(
+                binary,
+                ["--config", multi_cfg],
+                ports=[multi_port_a, multi_port_b],
+            )
+            try:
+                status_a, _, body_a = request(multi_port_a, "/")
+                check(
+                    status_a == 200 and body_a == b"custom index\n",
+                    f"multi-bind first listener status={status_a} body={body_a!r}",
+                )
+                status_b, _, body_b = request(multi_port_b, "/")
+                check(
+                    status_b == 200 and body_b == b"custom index\n",
+                    f"multi-bind second listener status={status_b} body={body_b!r}",
+                )
+            finally:
+                multi_process.terminate()
+                multi_process.communicate(timeout=5)
+            print("PASS CLI and config file")
 
             shutdown_port = free_port()
             shutdown_process = start_server(binary, root, shutdown_port)
