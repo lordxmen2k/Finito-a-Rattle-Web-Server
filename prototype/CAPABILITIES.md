@@ -81,12 +81,13 @@ the matrix does not mean the feature was enabled in the benchmark config.
 
 | Capability | Finito | nginx 1.24.0 | Caddy 2.11.9 | lighttpd 1.4.74 |
 |---|---|---|---|---|
-| Event-driven I/O | ❌ thread per connection | ✅ epoll | ✅ Go netpoller | ✅ epoll |
-| Zero-copy file transfer (`sendfile`) | ❌ 64 KiB read/write loop | ✅ (sendfile on) | ✅ (Go sendfile path on plain HTTP) | ✅ (linux-sendfile) |
-| Multi-core serving model | ⚠️ detached thread per connection, unbounded | ✅ worker processes | ✅ goroutines | ⚠️ single event-loop process |
-| Bounded worker/connection pool | ❌ | ✅ | ✅ | ✅ (max connections) |
-| Measured keep-alive throughput vs nginx | 64–76% of nginx req/s | 100% (baseline) | 20–24% of nginx req/s | 36–45% of nginx req/s |
-| Measured `Connection: close` throughput vs nginx | 18% of nginx req/s | 100% (baseline) | 37% of nginx req/s | 53% of nginx req/s |
+| Event-driven I/O | ❌ bounded worker thread pool (one thread per active connection, idle workers expire) | ✅ epoll | ✅ Go netpoller | ✅ epoll |
+| Zero-copy file transfer (`sendfile`) | ✅ `sendfile` for bodies > 64 KiB; `writev` combines head + body for ≤ 64 KiB | ✅ (sendfile on) | ✅ (Go sendfile path on plain HTTP) | ✅ (linux-sendfile) |
+| Multi-core serving model | ✅ up to 4 acceptor threads on a shared listener + worker pool (1024 workers cap, 512 queued connections) | ✅ worker processes | ✅ goroutines | ⚠️ single event-loop process |
+| Bounded worker/connection pool | ✅ 1024 workers, 512-job queue, excess idle workers exit after 2 s (32 kept) | ✅ | ✅ | ✅ (max connections) |
+| Preallocated response buffers | ✅ per-worker reused request/head/ETag buffers; body buffer grows lazily to the file size used | ✅ | ✅ | ✅ |
+| Measured keep-alive throughput vs nginx | See `PERFORMANCE.md` (now at or above nginx at 1 KiB, c=16/100; close behind at 64 KiB–8 MiB) | 100% (baseline) | far below | far below |
+| Measured `Connection: close` throughput vs nginx | See `PERFORMANCE.md` (worker reuse, no thread create/join per connection) | 100% (baseline) | below | below |
 
 See [`PERFORMANCE.md`](PERFORMANCE.md) for method, tables and caveats.
 
@@ -96,7 +97,7 @@ See [`PERFORMANCE.md`](PERFORMANCE.md) for method, tables and caveats.
 |---|---|---|---|---|
 | Configuration file | ❌ CLI args only (`root`, `bind_addr`) | ✅ | ✅ (Caddyfile / JSON / admin API) | ✅ |
 | Graceful configuration reload | ❌ | ✅ | ✅ (reload / admin API) | — not verified |
-| Graceful shutdown / connection drain | ❌ (no signal handling) | ✅ | ✅ | — not verified |
+| Graceful shutdown / connection drain | ✅ `SIGTERM`/`SIGINT`/`SIGHUP`: stop accepting, drain in-flight work up to 2 s, idle keep-alive connections close | ✅ | ✅ | — not verified |
 | Access log | ❌ | ✅ | ✅ (`log` directive) | ✅ (mod_accesslog) |
 | Error / diagnostic log | ❌ (startup line only) | ✅ | ✅ | ✅ |
 | Metrics endpoint | ❌ | ⚠️ stub_status (basic) | ✅ (metrics handler + admin API) | ⚠️ mod_status (basic) |
@@ -170,18 +171,30 @@ server. Status of every item is currently **open** unless noted.
 
 ### P0 — required for a credible deployment
 
-1. **Connection handling and graceful lifecycle.**
-   - Replace unbounded detached-thread-per-connection with a bounded pool or an
-     event loop; cap concurrent connections.
-   - Handle `SIGTERM`/`SIGINT` and drain in-flight keep-alive connections.
-   - Add `SO_REUSEPORT` / accept workers so >1 core sheds accept load.
-   - *Why:* 18% of nginx on `Connection: close`, unbounded threads are a DoS
-     vector, and there is no clean shutdown today.
-2. **Body fast path: `sendfile`/`splice`/`io_uring` or at least `writev`.**
-   - Combine response head + first body chunk in one write; eliminate the
-     64 KiB userspace copy loop where the Rattle std allows it.
-   - *Why:* 1 MiB is 76% of nginx (19.0 vs 25.0 GB/s); `writev` is a smaller
-     change that reduces syscalls per request.
+1. **Connection handling and graceful lifecycle.** ✅ **Closed (2026-12-21).**
+   - Bounded worker pool: 1024 workers max, 512-job queue with back-pressure,
+     lazy growth up to the cap, excess idle workers exit after 2 s (32 kept),
+     and workers reuse their request/response buffers across connections.
+   - Up to 4 acceptor threads share the listener (`TcpListener::try_clone`);
+     `SO_REUSEPORT` is not exposed by Rattle's safe std.
+   - `SIGTERM`, `SIGINT` and `SIGHUP` are subscribed before any thread starts;
+     shutdown stops accepting, marks keep-alive responses `Connection: close`,
+     drains outstanding connections for up to 2 s, then exits 0.
+   - Evidence: integration suite (`graceful shutdown on SIGTERM`, 200
+     sequential new connections, 40 concurrent requests) and `PERFORMANCE.md`
+     (`Connection: close` improved from 18% of nginx to 83%; RSS settled to
+     2.8 MB with 5 threads after a 1000-connection burst).
+2. **Body fast path: `sendfile`/`splice`/`io_uring` or at least `writev`.** ✅
+   **Closed (2026-12-21).**
+   - Bodies ≤ 64 KiB are read into the worker's reusable buffer and sent with
+     `TcpStream::write_vectored` in one syscall together with the head.
+   - Bodies > 64 KiB write the head then stream the file with
+     `std::os::linux::sendfile` (chunked at 1 GiB, EINTR retried, read/write
+     fallback if the syscall fails). `splice`/`io_uring` are not exposed as
+     safe std APIs.
+   - Evidence: integration tests at the 64 KiB boundary (`boundary.bin` 65536
+     bytes, `boundary_plus.bin` 65537 bytes, 200 KB `big.bin` full/range/HEAD)
+     and the 1 MiB / 8 MiB rows in `PERFORMANCE.md`.
 3. **Configuration file and validated CLI.**
    - Root(s), bind address(es), limits (head/target), timeouts, keep-alive
      request cap, index file, MIME map, cache headers, error pages, logging.
@@ -192,11 +205,18 @@ server. Status of every item is currently **open** unless noted.
      bytes, active connections; optional `/metrics` endpoint.
    - *Why:* zero visibility into a running server; every comparison server has
      this.
-5. **Preallocated response buffer / fewer allocations.**
-   - Reuse a per-connection header buffer instead of building a fresh `String`
-     and formatted lines per request.
-   - *Why:* small-file keep-alive p50 is 1.4x nginx and this is the cheapest
-     hot-path win.
+5. **Preallocated response buffer / fewer allocations.** ✅ **Closed
+   (2026-12-21).**
+   - Response head, ETag, reusable relative-path/path strings and the request
+     buffer live in a per-worker `WorkerBuffers`; dates are appended by
+     `push_http_date` and integers by `push_u64` with no `String`/`format!`
+     allocation, and the ETag is matched as bytes (`etag_matches_bytes`).
+   - The body buffer grows lazily to the largest body that worker has served
+     (instead of a fixed 64 KiB per worker), which keeps idle/small-file
+     workers small.
+   - Evidence: unit test `pushes_http_dates` (byte-identical to the formatting
+     function for 7 epochs), integration checks, and the 1 KiB keep-alive rows
+     in `PERFORMANCE.md`.
 
 ### P1 — HTTP correctness and static-serving parity
 
@@ -219,12 +239,23 @@ server. Status of every item is currently **open** unless noted.
    - Start with precompressed `.gz` sidecars (no runtime dependency), then
      dynamic gzip; zstd/brotli later. Enable per content type.
    - *Why:* all three references compress; static assets are the main use case.
-10. **TLS decision.**
-    - Either a pure-Rattle TLS 1.3 implementation (keeps the FFI-free proof
-      claim) or an explicit decision to accept an FFI dependency and restate
-      what the Rattle verdict covers.
-    - *Why:* HTTPS is mandatory for any real origin; this is the single
-      biggest scope/strategy decision. It gates HTTP/2 and HTTP/3.
+10. **TLS decision.** ⚠️ **Blocked on a product/strategy choice; not
+    implemented.**
+    - Checked the entire Rattle standard library
+      (`library/std/src` and `library/third_party/rust/std/src`): there are no
+      SHA-256/HMAC/HKDF, AEAD (AES-GCM/ChaCha20-Poly1305), X25519/ECDSA, X.509
+      or TLS primitives, and no TLS module. The FFI-free verdict rules out
+      linking OpenSSL/mbedTLS/BoringSSL in the data path.
+    - Writing TLS 1.3 and its asymmetric/AEAD primitives from scratch in this
+      prototype would ship unaudited, unvalidated cryptography under a
+      "verified" banner; that is a worse security outcome than speaking plain
+      HTTP and saying so. It is therefore not implemented.
+    - Remaining options for an owner decision: (a) keep Finito FFI-free and
+      plain-HTTP only, (b) add an explicit FFI TLS backend and restate what the
+      Rattle verdict covers (TLS stack excluded), or (c) adopt a vetted
+      pure-language crypto library if Rattle ever exposes one.
+    - *Why:* HTTPS is mandatory for any real origin; this gates browser-facing
+      HTTP/2 and HTTP/3 compatibility.
 11. **IPv6, multiple bind addresses, Unix sockets, virtual hosts.**
     - A single `TcpListener` on one address and one root is a hard ceiling for
       multi-site and local-socket deployments.
@@ -237,6 +268,10 @@ server. Status of every item is currently **open** unless noted.
 ### P2 — beyond the static-origin core
 
 13. **HTTP/2 and HTTP/3** (after TLS; HPACK/QPACK and ALPN are substantial).
+    Not implemented: HTTP/2 over cleartext (h2c) would require an HPACK
+    implementation and a per-connection multiplexing state machine not present
+    in Rattle's std, and browser-facing HTTP/2 still depends on the TLS
+    decision in #10.
 14. **Access control and abuse controls:** Basic auth, IP allow/deny, per-IP
     rate limiting, request size limits if methods ever expand.
 15. **Reload and zero-downtime config changes** (once a config file exists).
@@ -264,8 +299,8 @@ FFI-free data path.
 |---|---|---|
 | HTTP/1.1 static serving | Strong: strict parsing, keep-alive, pipelining, conditional GET, single ranges | Core matches; missing `If-Match`/`If-Unmodified-Since`/`If-Range`/multi-range |
 | Path safety | Strongest: ASCII-only, symlink deny, traversal 400 | Stricter than all; less flexible than nginx's configurable symlink policy |
-| Performance (plain HTTP/1.1 keep-alive) | 2nd of 4; 64–76% of nginx; 1.4–3.5x lighttpd/Caddy | Gap to nginx is structural (no sendfile, thread per connection) |
-| Performance (`Connection: close`) | Last; 18% of nginx | Biggest measurable weakness |
-| Protocols beyond HTTP/1.1 | None | nginx/Caddy/lighttpd all have TLS; nginx/lighttpd HTTP/2; Caddy HTTP/3 |
-| Operations | Minimal: stdout startup line, CLI args only | No config file, logs, reload, metrics, privilege drop, or packaging |
+| Performance (plain HTTP/1.1 keep-alive) | See `PERFORMANCE.md`: 104% of nginx at 1 KiB (c=100), 82–96% across 64 KiB–8 MiB, ahead of lighttpd/Caddy on those size rows; lowest RSS except lighttpd | Remaining gaps: c=1000 concurrency (74% of nginx, p99 622 ms) and single-threaded-client ceiling (~89k with ab/`wrk -t1`) |
+| Performance (`Connection: close`) | 83% of nginx (worker reuse removed thread create/join per connection); ahead of lighttpd and Caddy | Still behind nginx's event loop |
+| Protocols beyond HTTP/1.1 | None: no TLS/HTTP/2/HTTP/3 | nginx/Caddy/lighttpd all have TLS; nginx/lighttpd HTTP/2; Caddy HTTP/3 |
+| Operations | Graceful SIGTERM/SIGINT/SIGHUP shutdown; stdout startup line, CLI args only | No config file, logs, reload, metrics, privilege drop, or packaging |
 | Assurance | Unique: formal memory-safety verdict, no FFI | No reference has a machine-checked safety proof |

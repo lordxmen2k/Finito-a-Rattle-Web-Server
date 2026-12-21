@@ -1,13 +1,13 @@
 Running 5s test @ http://127.0.0.1:9001/1k.bin
   4 threads and 100 connections
   Thread Stats   Avg      Stdev     Max   +/- Stdev
-    Latency     3.76ms    2.54ms  30.31ms   73.37%
-    Req/Sec     7.03k   602.08     9.22k    75.49%
+    Latency     1.07ms    2.58ms  54.60ms   94.88%
+    Req/Sec    32.84k     3.65k   38.06k    75.49%
   Latency Distribution
-     50%    3.53ms
-     75%    4.78ms
-     90%    6.64ms
-     99%   12.72ms
-  142723 requests in 5.10s, 177.63MB read
-Requests/sec:  27985.23
-Transfer/sec:     34.83MB
+     50%  384.00us
+     75%    0.88ms
+     90%    1.85ms
+     99%   14.48ms
+  666394 requests in 5.10s, 829.36MB read
+Requests/sec: 130671.15
+Transfer/sec:    162.63MB

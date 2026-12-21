@@ -8,6 +8,7 @@ Usage: python3 test_finito.py /path/to/finito
 """
 
 import os
+import signal
 import socket
 import subprocess
 import sys
@@ -20,6 +21,10 @@ EXPECTED_DATA = b"0123456789abcdef"
 EXPECTED_SUB = b"<p>sub</p>"
 EXPECTED_CSS = b"body{}\n"
 EXPECTED_JS = b"console.log(1);\n"
+BIG_SIZE = 200000
+BIG = bytes((index * 37 + 11) % 256 for index in range(BIG_SIZE))
+BOUNDARY = bytes((index * 13 + 7) % 256 for index in range(65536))
+BOUNDARY_PLUS = bytes((index * 13 + 7) % 256 for index in range(65537))
 
 
 def free_port():
@@ -49,6 +54,9 @@ def make_root(base):
     write("sub/index.html", EXPECTED_SUB)
     write("assets/app.js", EXPECTED_JS)
     write("dir.with.dot/file", b"dotted directory\n")
+    write("big.bin", BIG)
+    write("boundary.bin", BOUNDARY)
+    write("boundary_plus.bin", BOUNDARY_PLUS)
 
     outside = os.path.join(base, "outside.txt")
     with open(outside, "wb") as handle:
@@ -258,6 +266,51 @@ def run_tests(binary):
             check(status == 200 and body == b"" and headers.get("content-length") == "0", "empty file")
             print("PASS ranges")
 
+            # Bodies at and above the 64 KiB buffer boundary exercise both the
+            # writev path and the sendfile path.
+            status, headers, body = request(port, "/boundary.bin")
+            check(status == 200 and body == BOUNDARY, f"64 KiB writev body ({status}, {len(body)})")
+            check(headers.get("content-length") == str(len(BOUNDARY)), "64 KiB content-length")
+            status, headers, body = request(port, "/boundary_plus.bin")
+            check(
+                status == 200 and body == BOUNDARY_PLUS,
+                f"64 KiB + 1 sendfile body ({status}, {len(body)})",
+            )
+            status, headers, body = request(port, "/big.bin")
+            check(status == 200 and body == BIG, f"big sendfile body ({status}, {len(body)})")
+            check(headers.get("content-length") == str(BIG_SIZE), "big content-length")
+            status, headers, body = request(port, "/big.bin", "Range: bytes=0-999\r\n")
+            check(status == 206 and body == BIG[:1000], "big range inside first buffer")
+            status, headers, body = request(port, "/big.bin", "Range: bytes=65000-70000\r\n")
+            check(status == 206 and body == BIG[65000:70001], "big range across buffer boundary")
+            status, headers, body = request(port, "/big.bin", "Range: bytes=-100000\r\n")
+            check(status == 206 and body == BIG[-100000:], "big suffix range")
+            check(
+                headers.get("content-range") == f"bytes {BIG_SIZE - 100000}-{BIG_SIZE - 1}/{BIG_SIZE}",
+                "big suffix content-range",
+            )
+            status, headers, body = request(port, "/big.bin", "Range: bytes=150000-\r\n")
+            check(status == 206 and body == BIG[150000:], "big open-ended range")
+            status, headers, body = request(port, "/big.bin", method="HEAD", head_only=True)
+            check(
+                status == 200 and headers.get("content-length") == str(BIG_SIZE) and body == b"",
+                "big HEAD",
+            )
+            status, headers, body = request(port, "/big.bin", f"If-None-Match: {headers['etag']}\r\n")
+            check(status == 304 and body == b"", "big conditional 304")
+            client = Client(port, timeout=10)
+            client.sendall(b"GET /big.bin HTTP/1.1\r\nHost: x\r\nRange: bytes=0-99\r\n\r\n")
+            status, _, body = client.read_response()
+            check(status == 206 and body == BIG[:100], "keep-alive big small range")
+            client.sendall(b"GET /big.bin HTTP/1.1\r\nHost: x\r\n\r\n")
+            status, _, body = client.read_response()
+            check(status == 200 and body == BIG, "keep-alive big full body")
+            client.sendall(b"GET /data.txt HTTP/1.1\r\nHost: x\r\n\r\n")
+            status, _, body = client.read_response()
+            check(status == 200 and body == EXPECTED_DATA, "keep-alive after big body")
+            client.close()
+            print("PASS large bodies (writev and sendfile paths)")
+
             status, headers, _ = request(port, "/missing")
             check(status == 404, f"missing file {status}")
             status, headers, _ = request(port, "/data.txt/x")
@@ -369,6 +422,19 @@ def run_tests(binary):
             client.close()
             print("PASS Connection: close")
 
+            churn_ok = True
+            for _ in range(200):
+                status, headers, body = request(port, "/data.txt")
+                if (
+                    status != 200
+                    or body != EXPECTED_DATA
+                    or headers.get("connection") != "keep-alive"
+                ):
+                    churn_ok = False
+                    break
+            check(churn_ok, "200 sequential new connections reused the worker pool")
+            print("PASS 200 sequential connections")
+
             client = Client(port)
             batch = [
                 ("/data.txt", EXPECTED_DATA),
@@ -410,6 +476,37 @@ def run_tests(binary):
                 thread.join()
             check(not failures, f"concurrency failures: {failures[:5]}")
             print("PASS 40 concurrent requests")
+
+            shutdown_port = free_port()
+            shutdown_process = start_server(binary, root, shutdown_port)
+            try:
+                client = Client(shutdown_port, timeout=10)
+                client.sendall(b"GET /data.txt HTTP/1.1\r\nHost: x\r\n\r\n")
+                status, headers, body = client.read_response()
+                check(status == 200 and body == EXPECTED_DATA, "pre-shutdown request")
+                check(headers.get("connection") == "keep-alive", "pre-shutdown keep-alive")
+                started = time.time()
+                shutdown_process.send_signal(signal.SIGTERM)
+                deadline = time.time() + 5.0
+                while time.time() < deadline and shutdown_process.poll() is None:
+                    time.sleep(0.02)
+                check(shutdown_process.poll() is not None, "server exits after SIGTERM within 5s")
+                check(
+                    shutdown_process.returncode == 0,
+                    f"graceful exit code {shutdown_process.returncode}",
+                )
+                elapsed = time.time() - started
+                check(elapsed < 4.5, f"graceful shutdown took {elapsed:.2f}s")
+                leftover = client.read_until_eof()
+                check(leftover == b"", f"idle keep-alive connection closed: {leftover!r}")
+                client.close()
+                out, err = shutdown_process.communicate(timeout=5)
+                check(err == b"", f"shutdown stderr: {err!r}")
+                print("PASS graceful shutdown on SIGTERM")
+            finally:
+                if shutdown_process.poll() is None:
+                    shutdown_process.kill()
+                shutdown_process.communicate(timeout=5)
 
             print(f"ALL {CHECKS} CHECKS PASSED")
         finally:

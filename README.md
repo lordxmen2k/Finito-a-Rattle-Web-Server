@@ -11,7 +11,8 @@ results:
 - [`prototype/README.md`](prototype/README.md) — Finito overview, HTTP
   behaviour, what is and is not verified, build/verify/run commands, results.
 - [`prototype/PERFORMANCE.md`](prototype/PERFORMANCE.md) — benchmark method and
-  results against nginx, Caddy and lighttpd (keep-alive and `Connection: close`).
+  results against nginx, Caddy and lighttpd (keep-alive 1 KiB–8 MiB, concurrency
+  sweep, `Connection: close`, HEAD/Range/conditional/mixed, HTTP/1.0, CPU/RSS).
 - [`prototype/CAPABILITIES.md`](prototype/CAPABILITIES.md) — capability matrix
   versus nginx, Caddy and lighttpd, observed probe results and gap backlog.
 - [`rattle-static-server-feasibility-report.md`](rattle-static-server-feasibility-report.md)
@@ -20,16 +21,21 @@ results:
   proved core library: request-head parsing, path policy, ranges, ETags,
   conditional requests, MIME mapping, unit tests.
 - [`prototype/finito/src/main.rt`](prototype/finito/src/main.rt) — proved
-  server binary: thread-per-connection `GET`/`HEAD` file server.
+  server binary: bounded worker pool, multiple acceptors, `GET`/`HEAD` file
+  server with `writev`/`sendfile` body paths and graceful shutdown.
+- [`prototype/finito/proofs/Lib.antt`](prototype/finito/proofs/Lib.antt) —
+  default proof tactic file that discharges `sendfile`'s offset proof goal.
 - [`prototype/tests/test_finito.py`](prototype/tests/test_finito.py) — raw-socket
-  end-to-end suite (83 checks).
+  end-to-end suite (109 checks).
 - [`prototype/verify.sh`](prototype/verify.sh) — query, build, unit-test and
   integration driver.
 - [`prototype/dist/finito`](prototype/dist/finito) — verified Linux x86-64
-  binary, sha256 `6c95366a5cac5aea2b78651c997aa103a4cb19ae366d4b137c915d83b20385f3`.
+  binary, 341,216 bytes, sha256
+  `26c0fc8f2b691fab3ad5eebb16b22ce9cb96c29743fa18fbef7febd1621fb49b`.
 - [`prototype/results/`](prototype/results/) — logs from the recorded
   verification run (`verify.log`, `integration.log`), plus benchmark summary,
-  capability probes and raw `wrk` logs under `bench/`.
+  capability probes, raw load-generator logs and CPU/RSS samples under
+  `bench/`.
 - [`prototype/bench/`](prototype/bench/README.md) — reproducible benchmark and
   probe harness (configs, scripts, fixture generator).
 
@@ -40,16 +46,21 @@ compiler (`build/rattle` sha256 `f33002fb…`):
 
 - `bazel build //prototype/finito_core:finito_core` — succeeded (proved).
 - `bazel build //prototype/finito:finito` — succeeded (verdict check passed).
-- `bazel test //prototype/finito_core:finito_core_test` — `9 passed, 0 failed`.
-- `python3 prototype/tests/test_finito.py <binary>` — `ALL 86 CHECKS PASSED`.
+- `bazel test //prototype/finito_core:finito_core_test` — `10 passed, 0 failed`.
+- `python3 prototype/tests/test_finito.py <binary>` — `ALL 109 CHECKS PASSED`.
 - `bash prototype/verify.sh all` — exit 0.
 
 Performance (loopback, container, 2026-12-21): keep-alive median throughput is
-second to nginx and ahead of lighttpd and Caddy — 260k / 164k / 19.5k req/s for
-1 KiB / 64 KiB / 1 MiB (64–76% of nginx); `Connection: close` at 1 KiB is 28.0k
-req/s (18% of nginx). No TLS/HTTP2/3 numbers exist yet. See
-[`prototype/PERFORMANCE.md`](prototype/PERFORMANCE.md) for method, caveats and
-the gap list in [`prototype/CAPABILITIES.md`](prototype/CAPABILITIES.md).
+at or slightly above nginx at 1 KiB (416,990 vs 399,432 req/s, 104%) and within
+4–18% across 64 KiB–8 MiB (82% / 88% / 96%), ahead of lighttpd and Caddy;
+`Connection: close` at 1 KiB is 127,217 req/s (83% of nginx, up from 18%), with
+~2–4× less RSS than nginx on keep-alive rows. Remaining gaps: c=1000
+concurrency (294k vs 398k req/s, p99 622 ms vs 5.2 ms; thread-per-connection vs
+epoll), a ~89k single-threaded-client ceiling visible under `ab`/`wrk -t1`
+(`wrk -t4` reaches 491k), and no TLS/HTTP2/3 because Rattle's std has no
+crypto/TLS primitives. See [`prototype/PERFORMANCE.md`](prototype/PERFORMANCE.md)
+for method and caveats, and the gap list in
+[`prototype/CAPABILITIES.md`](prototype/CAPABILITIES.md).
 
 The verification is a memory-safety verdict for the two prototype crates, not a
 functional-correctness proof; see the limitations in `prototype/README.md`.

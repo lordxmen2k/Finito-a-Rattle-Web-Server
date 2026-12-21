@@ -1,3 +1,4 @@
+== integration tests ==
 PASS basic 200 and headers
 PASS query string and content types
 PASS directory index and nested files
@@ -5,6 +6,7 @@ PASS HEAD
 PASS If-None-Match 304
 PASS If-Modified-Since and precedence
 PASS ranges
+PASS large bodies (writev and sendfile paths)
 PASS 404 and symlink refusal
 PASS 405
 PASS malformed and hostile request shapes
@@ -13,6 +15,8 @@ PASS keep-alive reuse
 PASS 1000-request connection cap
 PASS HTTP/1.0 keep-alive reuse
 PASS Connection: close
+PASS 200 sequential connections
 PASS pipelined requests
 PASS 40 concurrent requests
-ALL 86 CHECKS PASSED
+PASS graceful shutdown on SIGTERM
+ALL 109 CHECKS PASSED

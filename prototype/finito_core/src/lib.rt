@@ -607,9 +607,10 @@ fn strip_weak(tag: &[u8]) -> &[u8] {
     }
 }
 
-pub fn etag_matches(header: &str, etag: &str) -> bool {
+/// Matches an If-None-Match value against an ETag held as bytes, so a caller can
+/// build the ETag in a reusable buffer without allocating a String.
+pub fn etag_matches_bytes(header: &str, etag: &[u8]) -> bool {
     let bytes = header.as_bytes();
-    let opaque = etag.as_bytes();
     let mut start = 0;
     while start <= bytes.len() {
         let mut end = start;
@@ -620,7 +621,7 @@ pub fn etag_matches(header: &str, etag: &str) -> bool {
         if bytes_eq(piece, b"*") {
             return true;
         }
-        if bytes_eq(strip_weak(piece), strip_weak(opaque)) {
+        if bytes_eq(strip_weak(piece), strip_weak(etag)) {
             return true;
         }
         if end == bytes.len() {
@@ -629,6 +630,10 @@ pub fn etag_matches(header: &str, etag: &str) -> bool {
         start = end + 1;
     }
     false
+}
+
+pub fn etag_matches(header: &str, etag: &str) -> bool {
+    etag_matches_bytes(header, etag.as_bytes())
 }
 
 pub fn content_type(path: &str) -> &'static str {
@@ -755,7 +760,24 @@ fn month_name(month: i64) -> &'static str {
     }
 }
 
-pub fn format_http_date(epoch_secs: u64) -> String {
+fn push_padded_digits(out: &mut Vec<u8>, value: u64, width: usize) {
+    let mut digits: [u8; 4] = [b'0'; 4];
+    let mut remaining = value;
+    let mut i = width;
+    while i > 0 {
+        i -= 1;
+        digits[i] = b'0' + (remaining % 10) as u8;
+        remaining /= 10;
+    }
+    let mut k = 0;
+    while k < width {
+        out.push(digits[k]);
+        k += 1;
+    }
+}
+
+/// Appends an IMF-fixdate directly to a byte buffer, with no allocation.
+pub fn push_http_date(out: &mut Vec<u8>, epoch_secs: u64) {
     let clamped = if epoch_secs > 253402300799 {
         253402300799
     } else {
@@ -768,16 +790,29 @@ pub fn format_http_date(epoch_secs: u64) -> String {
     let second = seconds_of_day % 60;
     let (year, month, day) = civil_from_days(days);
     let weekday = (days + 4) % 7;
-    format!(
-        "{}, {:02} {} {:04} {:02}:{:02}:{:02} GMT",
-        weekday_name(weekday),
-        day,
-        month_name(month),
-        year,
-        hour,
-        minute,
-        second
-    )
+    out.extend_from_slice(weekday_name(weekday).as_bytes());
+    out.extend_from_slice(b", ");
+    push_padded_digits(out, day as u64, 2);
+    out.push(b' ');
+    out.extend_from_slice(month_name(month).as_bytes());
+    out.push(b' ');
+    push_padded_digits(out, year as u64, 4);
+    out.push(b' ');
+    push_padded_digits(out, hour, 2);
+    out.push(b':');
+    push_padded_digits(out, minute, 2);
+    out.push(b':');
+    push_padded_digits(out, second, 2);
+    out.extend_from_slice(b" GMT");
+}
+
+pub fn format_http_date(epoch_secs: u64) -> String {
+    let mut out: Vec<u8> = Vec::with_capacity(29);
+    push_http_date(&mut out, epoch_secs);
+    match String::from_utf8(out) {
+        Ok(text) => text,
+        Err(_) => String::new(),
+    }
 }
 
 fn month_from_name(name: &[u8]) -> Option<i64> {
@@ -1007,6 +1042,26 @@ mod tests {
         assert!(etag_matches("\"a\", \"7-100\"", "\"7-100\""));
         assert!(etag_matches("*", "\"7-100\""));
         assert!(!etag_matches("\"a\", W/\"8-100\"", "\"7-100\""));
+        assert!(etag_matches_bytes("\"7-100\"", b"\"7-100\""));
+        assert!(!etag_matches_bytes("\"7-101\"", b"\"7-100\""));
+    }
+
+    #[test]
+    fn pushes_http_dates() {
+        let samples: [u64; 7] = [0, 784111777, 951782400, 1700000000, 4102444800, 253402300799, 951782401];
+        let mut i = 0;
+        while i < samples.len() {
+            let sample = samples[i];
+            let mut out: Vec<u8> = Vec::new();
+            push_http_date(&mut out, sample);
+            let text = format_http_date(sample);
+            assert!(bytes_eq(out.as_slice(), text.as_bytes()));
+            assert!(out.len() == 29);
+            i += 1;
+        }
+        let mut exact: Vec<u8> = Vec::new();
+        push_http_date(&mut exact, 784111777);
+        assert!(bytes_eq(exact.as_slice(), b"Sun, 06 Nov 1994 08:49:37 GMT"));
     }
 
     #[test]

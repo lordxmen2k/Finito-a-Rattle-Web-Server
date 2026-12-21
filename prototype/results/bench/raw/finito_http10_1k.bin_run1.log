@@ -1,0 +1,54 @@
+This is ApacheBench, Version 2.3 <$Revision: 1903618 $>
+Copyright 1996 Adam Twiss, Zeus Technology Ltd, http://www.zeustech.net/
+Licensed to The Apache Software Foundation, http://www.apache.org/
+
+Benchmarking 127.0.0.1 (be patient)
+Completed 20000 requests
+Completed 40000 requests
+Completed 60000 requests
+Completed 80000 requests
+Completed 100000 requests
+Completed 120000 requests
+Completed 140000 requests
+Completed 160000 requests
+Completed 180000 requests
+Completed 200000 requests
+Finished 200000 requests
+
+
+Server Software:        Finito
+Server Hostname:        127.0.0.1
+Server Port:            9001
+
+Document Path:          /1k.bin
+Document Length:        1024 bytes
+
+Concurrency Level:      100
+Time taken for tests:   2.249 seconds
+Complete requests:      200000
+Failed requests:        0
+Keep-Alive requests:    199827
+Total transferred:      261999135 bytes
+HTML transferred:       204800000 bytes
+Requests per second:    88921.73 [#/sec] (mean)
+Time per request:       1.125 [ms] (mean)
+Time per request:       0.011 [ms] (mean, across all concurrent requests)
+Transfer rate:          113756.92 [Kbytes/sec] received
+
+Connection Times (ms)
+              min  mean[+/-sd] median   max
+Connect:        0    0   0.1      0       3
+Processing:     0    1   0.2      1       5
+Waiting:        0    1   0.2      1       5
+Total:          0    1   0.2      1       5
+
+Percentage of the requests served within a certain time (ms)
+  50%      1
+  66%      1
+  75%      1
+  80%      1
+  90%      1
+  95%      1
+  98%      2
+  99%      2
+ 100%      5 (longest request)

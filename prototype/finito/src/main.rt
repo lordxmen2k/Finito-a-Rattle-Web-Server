@@ -3,31 +3,97 @@
 //
 // Finito: a verified, FFI-free HTTP/1.1 static-origin web server core.
 //
-// The data path uses only Rattle's own std (std::net, std::fs, std::io, std::thread).
-// No foreign function is called, so the crate's verdict is unconditional. The Rust dialect
-// supplies automatic memory-safety proofs; the logic here adds explicit request limits,
-// path containment checks and conservative HTTP/1.1 framing.
+// The data path uses only Rattle's own std (std::net, std::fs, std::io, std::thread,
+// std::sync, std::os::linux::sendfile). No foreign function is called directly, so the
+// crate's verdict is unconditional. The Rust dialect supplies automatic memory-safety
+// proofs; the logic here adds explicit request limits, path containment checks,
+// bounded connection handling and conservative HTTP/1.1 framing.
 
 #![dialect(Rust)]
 
+use std::collections::VecDeque;
 use std::env;
 use std::fs::{symlink_metadata, File};
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, IoSlice, Read, Seek, SeekFrom, Write};
 use std::net::{TcpListener, TcpStream};
+use std::os::fd::AsRawFd;
+use std::os::linux::sendfile;
+use std::process;
+use std::signal::{Signal, Signals};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use finito_core::{
-    content_type, etag_matches, find_head_end, format_http_date, normalize_url_path, parse_head,
-    parse_http_date, parse_range, reason_phrase, Method, ParseError, RangeResult, Request,
-    MAX_HEAD_BYTES,
+    content_type, etag_matches_bytes, find_head_end, normalize_url_path, parse_head,
+    parse_http_date, parse_range, push_http_date, reason_phrase, Method, ParseError, RangeResult,
+    Request, MAX_HEAD_BYTES,
 };
+
+const BUFFER_SIZE: usize = 65536;
+const MAX_WORKERS: usize = 1024;
+const MAX_IDLE_WORKERS: usize = 32;
+const QUEUE_CAP: usize = 512;
+const MAX_ACCEPTORS: usize = 4;
+const WORKER_STACK_BYTES: usize = 512 * 1024;
+const ACCEPTOR_STACK_BYTES: usize = 256 * 1024;
+const WORKER_IDLE_TIMEOUT_MILLIS: u64 = 2000;
+const SHUTDOWN_POLLS: u32 = 200;
+const SHUTDOWN_POLL_MILLIS: u64 = 10;
+const SENDFILE_MAX_CHUNK: u64 = 1073741824;
 
 enum HeadRead {
     Complete(usize),
     Closed,
     TooLarge,
     Failed,
+}
+
+struct WorkerBuffers {
+    request: Vec<u8>,
+    head: Vec<u8>,
+    body: Vec<u8>,
+    etag: Vec<u8>,
+    relative: String,
+    path: String,
+}
+
+impl WorkerBuffers {
+    fn new() -> WorkerBuffers {
+        WorkerBuffers {
+            request: Vec::with_capacity(4096),
+            head: Vec::with_capacity(512),
+            body: Vec::new(),
+            etag: Vec::with_capacity(48),
+            relative: String::with_capacity(128),
+            path: String::with_capacity(256),
+        }
+    }
+}
+
+struct PoolState {
+    jobs: VecDeque<TcpStream>,
+    idle_workers: usize,
+    spawning: usize,
+    total_workers: usize,
+    shutting_down: bool,
+}
+
+struct Pool {
+    state: Mutex<PoolState>,
+    ready: Condvar,
+    space: Condvar,
+    root: String,
+    shutdown: AtomicBool,
+    outstanding: AtomicUsize,
+}
+
+fn lock_state(pool: &Pool) -> Option<MutexGuard<'_, PoolState>> {
+    match pool.state.lock() {
+        Ok(guard) => Some(guard),
+        Err(_) => None,
+    }
 }
 
 fn unix_from(time: SystemTime) -> u64 {
@@ -41,11 +107,50 @@ fn now_unix() -> u64 {
     unix_from(SystemTime::now())
 }
 
-fn push_header(head: &mut String, name: &str, value: &str) {
-    head.push_str(name);
-    head.push_str(": ");
-    head.push_str(value);
-    head.push_str("\r\n");
+fn push_header(head: &mut Vec<u8>, name: &[u8], value: &[u8]) {
+    head.extend_from_slice(name);
+    head.extend_from_slice(b": ");
+    head.extend_from_slice(value);
+    head.extend_from_slice(b"\r\n");
+}
+
+fn push_date_header(head: &mut Vec<u8>, name: &[u8], unix_secs: u64) {
+    head.extend_from_slice(name);
+    head.extend_from_slice(b": ");
+    push_http_date(head, unix_secs);
+    head.extend_from_slice(b"\r\n");
+}
+
+fn push_u64(out: &mut Vec<u8>, mut value: u64) {
+    if value == 0 {
+        out.push(b'0');
+        return;
+    }
+    let mut digits: [u8; 20] = [0; 20];
+    let mut count = 0;
+    while value > 0 {
+        digits[count] = b'0' + (value % 10) as u8;
+        value /= 10;
+        count += 1;
+    }
+    while count > 0 {
+        count -= 1;
+        out.push(digits[count]);
+    }
+}
+
+fn push_length_header(head: &mut Vec<u8>, length: u64) {
+    head.extend_from_slice(b"Content-Length: ");
+    push_u64(head, length);
+    head.extend_from_slice(b"\r\n");
+}
+
+fn push_status_line(head: &mut Vec<u8>, status: u16) {
+    head.extend_from_slice(b"HTTP/1.1 ");
+    push_u64(head, status as u64);
+    head.push(b' ');
+    head.extend_from_slice(reason_phrase(status).as_bytes());
+    head.extend_from_slice(b"\r\n");
 }
 
 fn write_all(stream: &mut TcpStream, bytes: &[u8]) -> bool {
@@ -64,17 +169,30 @@ fn status_of_parse_error(error: ParseError) -> u16 {
     }
 }
 
-fn send_empty(stream: &mut TcpStream, status: u16, extra_headers: &str) {
-    let mut head = String::new();
-    head.push_str("HTTP/1.1 ");
-    let status_line = format!("{} {}\r\n", status, reason_phrase(status));
-    head.push_str(status_line.as_str());
-    push_header(&mut head, "Server", "Finito");
-    push_header(&mut head, "Content-Length", "0");
-    head.push_str(extra_headers);
-    push_header(&mut head, "Connection", "close");
-    head.push_str("\r\n");
-    let _ = write_all(stream, head.as_bytes());
+fn send_empty(stream: &mut TcpStream, status: u16, extra_headers: &[u8], head: &mut Vec<u8>) {
+    head.clear();
+    push_status_line(head, status);
+    push_header(head, b"Server", b"Finito");
+    push_header(head, b"Content-Length", b"0");
+    if extra_headers.len() > 0 {
+        head.extend_from_slice(extra_headers);
+    }
+    push_header(head, b"Connection", b"close");
+    head.extend_from_slice(b"\r\n");
+    let _ = write_all(stream, head.as_slice());
+}
+
+fn send_416(stream: &mut TcpStream, total: u64, head: &mut Vec<u8>) {
+    head.clear();
+    push_status_line(head, 416);
+    push_header(head, b"Server", b"Finito");
+    push_header(head, b"Content-Length", b"0");
+    head.extend_from_slice(b"Content-Range: bytes */");
+    push_u64(head, total);
+    head.extend_from_slice(b"\r\n");
+    push_header(head, b"Connection", b"close");
+    head.extend_from_slice(b"\r\n");
+    let _ = write_all(stream, head.as_slice());
 }
 
 fn read_head(stream: &mut TcpStream, buffer: &mut Vec<u8>) -> HeadRead {
@@ -96,6 +214,9 @@ fn read_head(stream: &mut TcpStream, buffer: &mut Vec<u8>) -> HeadRead {
                 }
             }
             Ok(count) => {
+                if count > 4096 {
+                    return HeadRead::Failed;
+                }
                 let mut i = 0;
                 while i < count {
                     buffer.push(chunk[i]);
@@ -110,15 +231,15 @@ fn read_head(stream: &mut TcpStream, buffer: &mut Vec<u8>) -> HeadRead {
     }
 }
 
-/// Resolves a normalized relative path under `root` without following any symbolic link.
-/// The caller guarantees that `relative` is printable ASCII (normalize_url_path enforces it).
-/// Returns the final path or an HTTP status (403 for a link, 404 for anything missing).
-fn confined_path(root: &str, relative: &str) -> Result<String, u16> {
+/// Resolves a normalized relative path under `root` without following any symbolic link,
+/// writing the result into `path`. The caller guarantees that `relative` is printable ASCII
+/// (normalize_url_path enforces it). Returns an HTTP status (403 for a link, 404 otherwise).
+fn confined_path(root: &str, relative: &str, path: &mut String) -> Result<(), u16> {
+    path.clear();
     if relative.len() == 0 {
         return Err(404);
     }
     let bytes = relative.as_bytes();
-    let mut path = String::new();
     path.push_str(root);
     let mut i = 0;
     let mut is_dir = false;
@@ -172,55 +293,60 @@ fn confined_path(root: &str, relative: &str) -> Result<String, u16> {
             Err(_) => return Err(404),
         }
     }
-    Ok(path)
+    Ok(())
 }
 
 /// Handles one parsed request. Returns true when the connection may be reused.
-/// `force_close` announces `Connection: close` on the final response once the
-/// per-connection request cap has been reached.
-fn respond(stream: &mut TcpStream, root: &str, request: &Request, force_close: bool) -> bool {
+/// `force_close` announces `Connection: close` on this response.
+fn respond(
+    stream: &mut TcpStream,
+    root: &str,
+    request: &Request,
+    force_close: bool,
+    buffers: &mut WorkerBuffers,
+) -> bool {
     let url = match normalize_url_path(request.target.as_str()) {
         Ok(value) => value,
         Err(_) => {
-            send_empty(stream, 400, "");
+            send_empty(stream, 400, b"", &mut buffers.head);
             return false;
         }
     };
 
-    let mut relative = String::new();
+    buffers.relative.clear();
     if url.relative.len() == 0 || url.trailing_slash {
-        relative.push_str(url.relative.as_str());
-        if relative.len() > 0 {
-            relative.push('/');
+        if url.relative.len() > 0 {
+            buffers.relative.push_str(url.relative.as_str());
+            buffers.relative.push('/');
         }
-        relative.push_str("index.html");
+        buffers.relative.push_str("index.html");
     } else {
-        relative.push_str(url.relative.as_str());
+        buffers.relative.push_str(url.relative.as_str());
     }
 
-    let path = match confined_path(root, relative.as_str()) {
-        Ok(value) => value,
+    match confined_path(root, buffers.relative.as_str(), &mut buffers.path) {
+        Ok(_) => {}
         Err(status) => {
-            send_empty(stream, status, "");
+            send_empty(stream, status, b"", &mut buffers.head);
             return false;
         }
-    };
-    let mut file = match File::open(path.as_str()) {
+    }
+    let mut file = match File::open(buffers.path.as_str()) {
         Ok(value) => value,
         Err(_) => {
-            send_empty(stream, 404, "");
+            send_empty(stream, 404, b"", &mut buffers.head);
             return false;
         }
     };
     let metadata = match file.metadata() {
         Ok(value) => value,
         Err(_) => {
-            send_empty(stream, 404, "");
+            send_empty(stream, 404, b"", &mut buffers.head);
             return false;
         }
     };
     if !metadata.is_file() {
-        send_empty(stream, 404, "");
+        send_empty(stream, 404, b"", &mut buffers.head);
         return false;
     }
 
@@ -229,10 +355,14 @@ fn respond(stream: &mut TcpStream, root: &str, request: &Request, force_close: b
         Ok(value) => unix_from(value),
         Err(_) => 0,
     };
-    let etag = format!("\"{}-{}\"", total, modified);
-    let mime = content_type(path.as_str());
-    let date = format_http_date(now_unix());
-    let last_modified = format_http_date(modified);
+    let now = now_unix();
+    buffers.etag.clear();
+    buffers.etag.push(b'"');
+    push_u64(&mut buffers.etag, total);
+    buffers.etag.push(b'-');
+    push_u64(&mut buffers.etag, modified);
+    buffers.etag.push(b'"');
+    let mime = content_type(buffers.path.as_str());
     let keep = request.keep_alive && !force_close;
 
     let mut inm_present = false;
@@ -240,7 +370,7 @@ fn respond(stream: &mut TcpStream, root: &str, request: &Request, force_close: b
     match &request.if_none_match {
         Some(value) => {
             inm_present = true;
-            if etag_matches(value.as_str(), etag.as_str()) {
+            if etag_matches_bytes(value.as_str(), buffers.etag.as_slice()) {
                 not_modified = true;
             }
         }
@@ -260,27 +390,26 @@ fn respond(stream: &mut TcpStream, root: &str, request: &Request, force_close: b
         }
     }
 
+    let connection_value: &[u8] = if keep { b"keep-alive" } else { b"close" };
+
     if not_modified {
-        let mut head = String::new();
-        head.push_str("HTTP/1.1 304 Not Modified\r\n");
-        push_header(&mut head, "Date", date.as_str());
-        push_header(&mut head, "Server", "Finito");
-        push_header(&mut head, "ETag", etag.as_str());
-        push_header(&mut head, "Last-Modified", last_modified.as_str());
-        push_header(&mut head, "Cache-Control", "public, max-age=60");
-        push_header(
-            &mut head,
-            "Connection",
-            if keep { "keep-alive" } else { "close" },
-        );
-        head.push_str("\r\n");
-        return write_all(stream, head.as_bytes());
+        buffers.head.clear();
+        buffers.head.extend_from_slice(b"HTTP/1.1 304 Not Modified\r\n");
+        push_date_header(&mut buffers.head, b"Date", now);
+        push_header(&mut buffers.head, b"Server", b"Finito");
+        push_header(&mut buffers.head, b"ETag", buffers.etag.as_slice());
+        push_date_header(&mut buffers.head, b"Last-Modified", modified);
+        push_header(&mut buffers.head, b"Cache-Control", b"public, max-age=60");
+        push_header(&mut buffers.head, b"Connection", connection_value);
+        buffers.head.extend_from_slice(b"\r\n");
+        return write_all(stream, buffers.head.as_slice());
     }
 
     let mut partial = false;
     let mut start: u64 = 0;
     let mut length: u64 = total;
-    let mut content_range = String::new();
+    let mut range_first: u64 = 0;
+    let mut range_last: u64 = 0;
     match &request.range {
         Some(value) => match parse_range(value.as_str(), total) {
             RangeResult::Full => {}
@@ -288,47 +417,48 @@ fn respond(stream: &mut TcpStream, root: &str, request: &Request, force_close: b
                 partial = true;
                 start = first;
                 length = last - first + 1;
-                content_range = format!("bytes {}-{}/{}", first, last, total);
+                range_first = first;
+                range_last = last;
             }
             RangeResult::Unsatisfiable => {
-                let header = content_range_line(total);
-                send_empty(stream, 416, header.as_str());
+                send_416(stream, total, &mut buffers.head);
                 return false;
             }
         },
         None => {}
     }
 
-    let mut head = String::new();
+    buffers.head.clear();
     if partial {
-        head.push_str("HTTP/1.1 206 Partial Content\r\n");
+        buffers.head.extend_from_slice(b"HTTP/1.1 206 Partial Content\r\n");
     } else {
-        head.push_str("HTTP/1.1 200 OK\r\n");
+        buffers.head.extend_from_slice(b"HTTP/1.1 200 OK\r\n");
     }
-    push_header(&mut head, "Date", date.as_str());
-    push_header(&mut head, "Server", "Finito");
-    push_header(&mut head, "Content-Type", mime);
-    let length_line = format!("{}", length);
-    push_header(&mut head, "Content-Length", length_line.as_str());
-    push_header(&mut head, "Accept-Ranges", "bytes");
-    push_header(&mut head, "ETag", etag.as_str());
-    push_header(&mut head, "Last-Modified", last_modified.as_str());
-    push_header(&mut head, "Cache-Control", "public, max-age=60");
+    push_date_header(&mut buffers.head, b"Date", now);
+    push_header(&mut buffers.head, b"Server", b"Finito");
+    push_header(&mut buffers.head, b"Content-Type", mime.as_bytes());
+    push_length_header(&mut buffers.head, length);
+    push_header(&mut buffers.head, b"Accept-Ranges", b"bytes");
+    push_header(&mut buffers.head, b"ETag", buffers.etag.as_slice());
+    push_date_header(&mut buffers.head, b"Last-Modified", modified);
+    push_header(&mut buffers.head, b"Cache-Control", b"public, max-age=60");
     if partial {
-        push_header(&mut head, "Content-Range", content_range.as_str());
+        buffers.head.extend_from_slice(b"Content-Range: bytes ");
+        push_u64(&mut buffers.head, range_first);
+        buffers.head.push(b'-');
+        push_u64(&mut buffers.head, range_last);
+        buffers.head.push(b'/');
+        push_u64(&mut buffers.head, total);
+        buffers.head.extend_from_slice(b"\r\n");
     }
-    push_header(
-        &mut head,
-        "Connection",
-        if keep { "keep-alive" } else { "close" },
-    );
-    head.push_str("\r\n");
-    if !write_all(stream, head.as_bytes()) {
-        return false;
-    }
+    push_header(&mut buffers.head, b"Connection", connection_value);
+    buffers.head.extend_from_slice(b"\r\n");
 
     if request.method == Method::Head {
-        return true;
+        return write_all(stream, buffers.head.as_slice());
+    }
+    if length == 0 {
+        return write_all(stream, buffers.head.as_slice());
     }
 
     if start > 0 {
@@ -337,90 +467,300 @@ fn respond(stream: &mut TcpStream, root: &str, request: &Request, force_close: b
             Err(_) => return false,
         }
     }
-    let mut remaining = length;
-    let mut chunk: [u8; 65536] = [0; 65536];
-    while remaining > 0 {
-        let capacity: usize = if remaining > 65536 {
-            65536
-        } else {
-            remaining as usize
-        };
-        let count = match file.read(&mut chunk[..capacity]) {
+
+    if length <= BUFFER_SIZE as u64 {
+        let want = length as usize;
+        if buffers.body.len() < want {
+            buffers.body.resize(want, 0);
+        }
+        let mut filled = 0;
+        while filled < want {
+            let count = match file.read(&mut buffers.body.as_mut_slice()[filled..want]) {
+                Ok(0) => return false,
+                Ok(value) => value,
+                Err(_) => return false,
+            };
+            if count > want - filled {
+                return false;
+            }
+            filled += count;
+        }
+        let head_slice = buffers.head.as_slice();
+        let body_slice = buffers.body.as_slice().split_at(filled).0;
+        let vectors = [IoSlice::new(head_slice), IoSlice::new(body_slice)];
+        let combined = head_slice.len() + body_slice.len();
+        match stream.write_vectored(&vectors) {
             Ok(0) => return false,
-            Ok(value) => value,
-            Err(_) => return false,
-        };
-        if count > capacity {
+            Ok(count) => {
+                if count > combined {
+                    return false;
+                }
+                if count < combined {
+                    if count < head_slice.len() {
+                        if !write_all(stream, head_slice.split_at(count).1) {
+                            return false;
+                        }
+                        if !write_all(stream, body_slice) {
+                            return false;
+                        }
+                    } else {
+                        let body_done = count - head_slice.len();
+                        if body_done < body_slice.len() {
+                            if !write_all(stream, body_slice.split_at(body_done).1) {
+                                return false;
+                            }
+                        }
+                    }
+                }
+                true
+            }
+            Err(_) => false,
+        }
+    } else {
+        if !write_all(stream, buffers.head.as_slice()) {
             return false;
         }
-        if !write_all(stream, &chunk[..count]) {
+        let out_fd = stream.as_raw_fd();
+        let in_fd = file.as_raw_fd();
+        if out_fd < 0 || in_fd < 0 {
             return false;
         }
-        remaining -= count as u64;
+        let mut remaining = length;
+        let mut sendfile_complete = true;
+        while remaining > 0 {
+            let chunk: usize = if remaining > SENDFILE_MAX_CHUNK {
+                SENDFILE_MAX_CHUNK as usize
+            } else {
+                remaining as usize
+            };
+            let sent = sendfile(out_fd as u32, in_fd as u32, None, chunk);
+            if sent > 0 {
+                let advanced = sent as u64;
+                if advanced > remaining {
+                    return false;
+                }
+                remaining -= advanced;
+            } else if sent == 0 {
+                sendfile_complete = false;
+                break;
+            } else if -sent == 4 {
+                continue;
+            } else {
+                sendfile_complete = false;
+                break;
+            }
+        }
+        if sendfile_complete {
+            return true;
+        }
+        while remaining > 0 {
+            let capacity: usize = if remaining > BUFFER_SIZE as u64 {
+                BUFFER_SIZE
+            } else {
+                remaining as usize
+            };
+            if buffers.body.len() < capacity {
+                buffers.body.resize(capacity, 0);
+            }
+            let count = match file.read(&mut buffers.body.as_mut_slice()[..capacity]) {
+                Ok(0) => return false,
+                Ok(value) => value,
+                Err(_) => return false,
+            };
+            if count > capacity {
+                return false;
+            }
+            if !write_all(stream, buffers.body.as_slice().split_at(count).0) {
+                return false;
+            }
+            remaining -= count as u64;
+        }
+        true
     }
-    true
 }
 
-fn content_range_line(total: u64) -> String {
-    format!("Content-Range: bytes */{}\r\n", total)
-}
-
-fn serve_connection(mut stream: TcpStream, root: String) {
+fn serve_connection(
+    mut stream: TcpStream,
+    root: &str,
+    shutdown: &AtomicBool,
+    buffers: &mut WorkerBuffers,
+) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
     let _ = stream.set_nodelay(true);
 
-    let mut buffer: Vec<u8> = Vec::new();
+    buffers.request.clear();
     let mut served: u32 = 0;
     loop {
         if served >= 1000 {
             break;
         }
-        let head_end = match read_head(&mut stream, &mut buffer) {
+        if shutdown.load(Ordering::Relaxed) {
+            break;
+        }
+        let head_end = match read_head(&mut stream, &mut buffers.request) {
             HeadRead::Complete(end) => end,
             HeadRead::TooLarge => {
-                send_empty(&mut stream, 431, "");
+                send_empty(&mut stream, 431, b"", &mut buffers.head);
                 break;
             }
             HeadRead::Closed => break,
             HeadRead::Failed => break,
         };
         let parsed = {
-            let head = buffer.as_slice().split_at(head_end).0;
+            let head = buffers.request.as_slice().split_at(head_end).0;
             parse_head(head)
         };
-        let mut leftover: Vec<u8> = Vec::new();
-        if buffer.len() > head_end {
-            let rest = buffer.as_slice().split_at(head_end).1;
+        if buffers.request.len() > head_end {
+            let rest_len = buffers.request.len() - head_end;
             let mut k = 0;
-            while k < rest.len() {
-                leftover.push(rest[k]);
+            while k < rest_len {
+                let byte = buffers.request.as_slice()[head_end + k];
+                buffers.request.as_mut_slice()[k] = byte;
                 k += 1;
             }
+            buffers.request.truncate(rest_len);
+        } else {
+            buffers.request.clear();
         }
-        buffer = leftover;
         served += 1;
 
         match parsed {
             Err(error) => {
                 let status = status_of_parse_error(error);
                 if status == 405 {
-                    send_empty(&mut stream, status, "Allow: GET, HEAD\r\n");
+                    send_empty(&mut stream, status, b"Allow: GET, HEAD\r\n", &mut buffers.head);
                 } else {
-                    send_empty(&mut stream, status, "");
+                    send_empty(&mut stream, status, b"", &mut buffers.head);
                 }
                 break;
             }
             Ok(request) => {
-                let force_close = served >= 1000;
+                let force_close = served >= 1000 || shutdown.load(Ordering::Relaxed);
                 let keep = request.keep_alive;
-                let may_continue = respond(&mut stream, root.as_str(), &request, force_close);
+                let may_continue = respond(&mut stream, root, &request, force_close, buffers);
                 if !may_continue || !keep || force_close {
                     break;
                 }
             }
         }
     }
+}
+
+fn worker_main(pool: Arc<Pool>) {
+    let mut buffers = WorkerBuffers::new();
+    let mut fresh = true;
+    loop {
+        let next_job;
+        {
+            let mut guard = match lock_state(&pool) {
+                Some(value) => value,
+                None => return,
+            };
+            if fresh {
+                fresh = false;
+                if guard.spawning > 0 {
+                    guard.spawning -= 1;
+                }
+            }
+            guard.idle_workers += 1;
+            let mut leave = false;
+            while guard.jobs.is_empty() && !guard.shutting_down {
+                if guard.idle_workers > MAX_IDLE_WORKERS {
+                    leave = true;
+                    break;
+                }
+                match pool
+                    .ready
+                    .wait_timeout(guard, Duration::from_millis(WORKER_IDLE_TIMEOUT_MILLIS))
+                {
+                    Ok(pair) => {
+                        let timed_out = pair.1.timed_out();
+                        guard = pair.0;
+                        if timed_out && guard.jobs.is_empty() {
+                            leave = true;
+                            break;
+                        }
+                    }
+                    Err(_) => {
+                        // The dialect's mutexes are never poisoned (panics abort), so this
+                        // branch is unreachable; exit the worker without touching state.
+                        return;
+                    }
+                }
+            }
+            guard.idle_workers -= 1;
+            if leave || guard.jobs.is_empty() {
+                guard.total_workers -= 1;
+                if guard.idle_workers > MAX_IDLE_WORKERS {
+                    pool.ready.notify_all();
+                }
+                return;
+            }
+            next_job = guard.jobs.pop_front();
+            pool.space.notify_one();
+        }
+        let stream = match next_job {
+            Some(value) => value,
+            None => continue,
+        };
+        serve_connection(stream, pool.root.as_str(), &pool.shutdown, &mut buffers);
+        pool.outstanding.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+fn acceptor_main(listener: TcpListener, pool: Arc<Pool>) {
+    loop {
+        let stream = match listener.accept() {
+            Ok((accepted, _peer)) => accepted,
+            Err(_) => {
+                if pool.shutdown.load(Ordering::Relaxed) {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(10));
+                continue;
+            }
+        };
+
+        let mut spawn_worker = false;
+        {
+            let mut guard = match lock_state(&pool) {
+                Some(value) => value,
+                None => return,
+            };
+            while guard.jobs.len() >= QUEUE_CAP && !guard.shutting_down {
+                guard = match pool.space.wait(guard) {
+                    Ok(value) => value,
+                    Err(_) => return,
+                };
+            }
+            if guard.shutting_down {
+                return;
+            }
+            guard.jobs.push_back(stream);
+            pool.outstanding.fetch_add(1, Ordering::Relaxed);
+            if guard.jobs.len() > guard.idle_workers + guard.spawning
+                && guard.total_workers < MAX_WORKERS
+            {
+                guard.total_workers += 1;
+                guard.spawning += 1;
+                spawn_worker = true;
+            }
+            pool.ready.notify_one();
+        }
+        if spawn_worker {
+            let worker_pool = pool.clone();
+            thread::spawn_detached_with_stack(WORKER_STACK_BYTES, move || {
+                worker_main(worker_pool);
+            });
+        }
+    }
+}
+
+fn spawn_acceptor(listener: TcpListener, pool: Arc<Pool>) {
+    thread::spawn_detached_with_stack(ACCEPTOR_STACK_BYTES, move || {
+        acceptor_main(listener, pool);
+    });
 }
 
 fn main() -> io::Result<()> {
@@ -441,19 +781,70 @@ fn main() -> io::Result<()> {
         root.pop();
     }
 
+    // Signals must be subscribed before the first thread starts: a new thread inherits
+    // the parent's signal mask.
+    let signals = Signals::new(&[Signal::Interrupt, Signal::Terminate, Signal::Hangup])?;
     let listener = TcpListener::bind(address.as_str())?;
     println!("Finito listening on {} serving {}", address, root);
-    loop {
-        match listener.accept() {
-            Ok((stream, _peer)) => {
-                let thread_root = root.clone();
-                thread::spawn_detached(move || {
-                    serve_connection(stream, thread_root);
-                });
+
+    let pool = Arc::new(Pool {
+        state: Mutex::new(PoolState {
+            jobs: VecDeque::with_capacity(QUEUE_CAP),
+            idle_workers: 0,
+            spawning: 0,
+            total_workers: 0,
+            shutting_down: false,
+        }),
+        ready: Condvar::new(),
+        space: Condvar::new(),
+        root: root.clone(),
+        shutdown: AtomicBool::new(false),
+        outstanding: AtomicUsize::new(0),
+    });
+
+    let cpus = match thread::available_parallelism() {
+        Ok(value) => value.get(),
+        Err(_) => 1,
+    };
+    let acceptors = if cpus > MAX_ACCEPTORS {
+        MAX_ACCEPTORS
+    } else if cpus < 1 {
+        1
+    } else {
+        cpus
+    };
+    let mut index = 1;
+    while index < acceptors {
+        match listener.try_clone() {
+            Ok(extra) => {
+                spawn_acceptor(extra, pool.clone());
             }
-            Err(_) => {
-                thread::sleep(Duration::from_millis(10));
-            }
+            Err(_) => break,
         }
+        index += 1;
     }
+    spawn_acceptor(listener, pool.clone());
+
+    match signals.wait() {
+        Ok(_) => {}
+        Err(_) => {}
+    }
+
+    pool.shutdown.store(true, Ordering::SeqCst);
+    match lock_state(&pool) {
+        Some(mut guard) => {
+            guard.shutting_down = true;
+        }
+        None => {}
+    }
+    pool.ready.notify_all();
+    pool.space.notify_all();
+
+    let mut waited: u32 = 0;
+    while waited < SHUTDOWN_POLLS && pool.outstanding.load(Ordering::Relaxed) > 0 {
+        thread::sleep(Duration::from_millis(SHUTDOWN_POLL_MILLIS));
+        waited += 1;
+    }
+    let _ = signals.close();
+    process::exit(0);
 }

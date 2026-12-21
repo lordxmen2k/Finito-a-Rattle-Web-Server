@@ -1,13 +1,13 @@
 Running 2s test @ http://127.0.0.1:9001/64k.bin
   4 threads and 100 connections
   Thread Stats   Avg      Stdev     Max   +/- Stdev
-    Latency   618.13us  641.11us  22.25ms   95.88%
-    Req/Sec    42.28k     1.35k   44.98k    69.05%
+    Latency   471.07us  350.30us  10.32ms   91.29%
+    Req/Sec    52.44k     2.16k   56.78k    66.67%
   Latency Distribution
-     50%  509.00us
-     75%  689.00us
-     90%    0.93ms
-     99%    2.43ms
-  353350 requests in 2.10s, 21.66GB read
-Requests/sec: 168236.35
-Transfer/sec:     10.31GB
+     50%  404.00us
+     75%  543.00us
+     90%  728.00us
+     99%    1.69ms
+  438216 requests in 2.10s, 26.86GB read
+Requests/sec: 208613.69
+Transfer/sec:     12.79GB
