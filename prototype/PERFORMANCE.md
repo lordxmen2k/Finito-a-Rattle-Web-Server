@@ -298,6 +298,37 @@ Limitations.
   measurements on WSL2; treat them as relative CPU/protocol comparisons, not
   production capacity numbers.
 
+### Phase A operations-shell smoke (2026-12-21 15:27 UTC)
+
+After adding config/CLI parsing, logging, metrics, metrics endpoint, SIGHUP
+reload and packaging, the current binary (`prototype/dist/finito`, 444,584
+bytes, sha256 `a07ffee1…`) was smoke-tested with the full harness at
+`WARMUP=1 DURATION=1 RUNS=1` (not the 3 × 5 s campaign; summary in
+`prototype/results/bench_smoke.log`, container raw logs overwritten by the
+smoke). Finito rows from that 1 s run:
+
+| Row | 1 s smoke result |
+|---|---:|
+| keep-alive 1 KiB c=100 | 620,941 req/s (warmup 616,712) |
+| keep-alive 64 KiB c=100 | 214,202 req/s |
+| keep-alive 1 MiB c=100 | 24,712 req/s |
+| keep-alive 8 MiB c=100 | 3,474 req/s |
+| `Connection: close` 1 KiB c=100 | 143,878 req/s |
+| HEAD 1 MiB | 414,668 req/s |
+| Range 1 MiB | 464,691 req/s |
+| If-None-Match 1 KiB | 507,095 req/s |
+| mixed paths | 125,411 req/s |
+| HTTP/1.0 `ab` | 278,030 req/s |
+| HTTP/1.0 `load_client.c` | 377,159 req/s |
+| c=1 / c=16 / c=1000 on 1 KiB | 29,592 / 294,434 / 465,974 req/s |
+
+Command: `cd /work/bench && WARMUP=1 DURATION=1 RUNS=1 bash run_bench.sh` with
+`/work/bench/bin/finito` sha256 `a07ffee1…`. The 1 KiB c=100 row shows no
+regression against the 516,539 req/s 5 s median; short 1 s runs vary by up to
+~12% on some other rows (e.g. c=1000 466k vs 528k), so this is a smoke check,
+not a formal regression threshold. The recorded 3 × 5 s results above remain the
+reference campaign for the earlier binary.
+
 ## Limitations (read before quoting these numbers)
 
 - Loopback inside one container on WSL2; not a physical NIC, not a multi-host
@@ -356,10 +387,11 @@ buffer reuse, graceful shutdown, precompressed `.br`/`.gz` sidecars (part of
    CPU cores), while 8 MiB is at parity. Profiling the `sendfile` path across
    the 64 KiB buffered threshold and per-connection `EPOLLOUT` wakeups at
    ~1 MiB is the next step; a larger buffered path or fewer wakeups may help.
-2. **Configuration file, validated CLI, logging and metrics.** Still the
-   largest deployability gap (`CAPABILITIES.md` P0 #3 and #4): roots, limits,
-   timeouts, index/MIME/cache headers, access/error logs, counters and
-   `/metrics`.
+2. **Configuration file, validated CLI, logging and metrics.** Delivered in
+   the Phase A operations shell (config/CLI, limits, timeouts, index file,
+   access/error logs, Prometheus counters/`/metrics`, SIGHUP reload). Still open
+   from that area: MIME/cache/security header customisation and error pages
+   (`CAPABILITIES.md` P1 #7/#8).
 3. **Dynamic compression and a compression benchmark row.** Precompressed
    sidecars exist and are tested, but the std library has no
    deflate/brotli/zstd primitives, and no benchmark client exercises

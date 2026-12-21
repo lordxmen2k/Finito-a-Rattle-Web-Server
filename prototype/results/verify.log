@@ -28,7 +28,7 @@ Loading: 0 packages loaded
 Analyzing: target //prototype/finito_core:finito_core (0 packages loaded, 0 targets configured)
 Analyzing: target //prototype/finito_core:finito_core (0 packages loaded, 0 targets configured)
 
-INFO: Analyzed target //prototype/finito_core:finito_core (0 packages loaded, 1 target configured).
+INFO: Analyzed target //prototype/finito_core:finito_core (0 packages loaded, 4 targets configured).
 INFO: Found 1 target...
 Target //prototype/finito_core:finito_core up-to-date:
   bazel-bin/library/core/core.rtb
@@ -81,8 +81,8 @@ Target //prototype/finito_core:finito_core up-to-date:
   bazel-bin/library/std/std.typing
   bazel-bin/prototype/finito_core/finito_core.tests.theorem
   bazel-bin/prototype/finito_core/finito_core.typing
-INFO: Elapsed time: 0.181s, Critical Path: 0.00s
-INFO: 1 process: 21 action cache hit, 1 internal.
+INFO: Elapsed time: 0.201s, Critical Path: 0.01s
+INFO: 1 process: 22 action cache hit, 1 internal.
 INFO: Build completed successfully, 1 total action
 == build server binary (proved) ==
 Computing main repo mapping: 
@@ -91,11 +91,11 @@ Loading: 0 packages loaded
 Analyzing: target //prototype/finito:finito (0 packages loaded, 0 targets configured)
 Analyzing: target //prototype/finito:finito (0 packages loaded, 0 targets configured)
 
-INFO: Analyzed target //prototype/finito:finito (0 packages loaded, 2 targets configured).
+INFO: Analyzed target //prototype/finito:finito (0 packages loaded, 6 targets configured).
 INFO: Found 1 target...
 Target //prototype/finito:finito up-to-date:
   bazel-bin/prototype/finito/finito
-INFO: Elapsed time: 0.145s, Critical Path: 0.01s
+INFO: Elapsed time: 0.153s, Critical Path: 0.01s
 INFO: 1 process: 11 action cache hit, 1 internal.
 INFO: Build completed successfully, 1 total action
 == unit tests (proved) ==
@@ -109,7 +109,7 @@ INFO: Analyzed target //prototype/finito_core:finito_core_test (0 packages loade
 INFO: Found 1 test target...
 Target //prototype/finito_core:finito_core_test up-to-date:
   bazel-bin/prototype/finito_core/finito_core_test.sh
-INFO: Elapsed time: 0.166s, Critical Path: 0.00s
+INFO: Elapsed time: 0.164s, Critical Path: 0.01s
 INFO: 1 process: 21 action cache hit, 1 internal.
 INFO: Build completed successfully, 1 total action
 PASSED: //prototype/finito_core:finito_core_test (see /root/.cache/bazel/_bazel_root/c4d75bda6272e3ca9179d2fd48fd50ce/execroot/_main/bazel-out/k8-fastbuild/testlogs/prototype/finito_core/finito_core_test/test.log)
@@ -124,14 +124,22 @@ ok      finito_core::tests::refuses_bad_requests
 ok      finito_core::tests::parses_ranges
 ok      finito_core::tests::matches_etags
 ok      finito_core::tests::pushes_http_dates
+ok      finito_core::tests::parses_request_metadata_for_logs
 ok      finito_core::tests::maps_content_types
 ok      finito_core::tests::formats_and_parses_dates
-11 passed, 0 failed
+ok      finito_core::config::tests::parses_a_complete_config
+ok      finito_core::config::tests::parses_quoted_values_and_comments
+ok      finito_core::config::tests::rejects_malformed_lines
+ok      finito_core::config::tests::parses_cli_and_precedence
+ok      finito_core::config::tests::resolves_defaults_and_ranges
+17 passed, 0 failed
 ================================================================================
 //prototype/finito_core:finito_core_test                        (cached) PASSED in 0.0s
 
 Executed 0 out of 1 test: 1 test passes.
 == integration tests ==
+2026-12-21T15:24:41Z info listening on 127.0.0.1:50403 serving /tmp/finito-exf4rz1s/root (version 0.2.0)
+2026-12-21T15:24:42Z info shutting down
 PASS basic 200 and headers
 PASS query string and content types
 PASS directory index and nested files
@@ -152,5 +160,9 @@ PASS Connection: close
 PASS 200 sequential connections
 PASS pipelined requests
 PASS 40 concurrent requests
+PASS CLI and config file
+PASS access and error logs
+PASS metrics endpoint
+PASS SIGHUP reload
 PASS graceful shutdown on SIGTERM
-ALL 139 CHECKS PASSED
+ALL 173 CHECKS PASSED

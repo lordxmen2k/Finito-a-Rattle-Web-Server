@@ -1,3 +1,5 @@
+2026-12-21T15:24:47Z info listening on 127.0.0.1:45415 serving /tmp/finito-fl83eyqe/root (version 0.2.0)
+2026-12-21T15:24:49Z info shutting down
 PASS basic 200 and headers
 PASS query string and content types
 PASS directory index and nested files
@@ -18,5 +20,9 @@ PASS Connection: close
 PASS 200 sequential connections
 PASS pipelined requests
 PASS 40 concurrent requests
+PASS CLI and config file
+PASS access and error logs
+PASS metrics endpoint
+PASS SIGHUP reload
 PASS graceful shutdown on SIGTERM
-ALL 139 CHECKS PASSED
+ALL 173 CHECKS PASSED

@@ -554,11 +554,11 @@ ALL 173 CHECKS PASSED
 ```
 
 Manual request against the demo container restarted on the new binary
-(`curl.exe -i http://127.0.0.1:8080/`, 2026-12-21 08:45 UTC):
+(`curl.exe -i http://127.0.0.1:8080/`, 2026-12-21 15:28 UTC):
 
 ```
 HTTP/1.1 200 OK
-Date: Mon, 21 Dec 2026 08:45:25 GMT
+Date: Mon, 21 Dec 2026 15:28:56 GMT
 Server: Finito
 Content-Type: text/html; charset=utf-8
 Content-Length: 249
@@ -570,10 +570,10 @@ Vary: Accept-Encoding
 Connection: keep-alive
 ```
 
-and the server's startup line:
+and the server's startup line in the error log (stderr by default):
 
 ```
-Finito listening on 0.0.0.0:8080 serving /site
+2026-12-21T15:28:55Z info listening on 0.0.0.0:8080 serving /site (version 0.2.0)
 ```
 
 ### Notes from the build
@@ -616,9 +616,10 @@ Finito listening on 0.0.0.0:8080 serving /site
   ceiling (now 297,741 vs nginx 294,734).
 - Precompressed `.br`/`.gz` sidecar negotiation added `Request.accept_encoding`
   and `parse_accept_encodings` to `finito_core` (unit test) and 30 integration
-  checks (139 total), including q-value precedence, identity fallback, HEAD,
-  Range, 304 and symlink-sidecar refusal. The benchmark clients send no
-  `Accept-Encoding`, so compression throughput is not benchmarked.
+  checks (139 at that round; 173 in the current suite), including q-value
+  precedence, identity fallback, HEAD, Range, 304 and symlink-sidecar refusal.
+  The benchmark clients send no `Accept-Encoding`, so compression throughput is
+  not benchmarked.
 - The verification above is a memory-safety verdict for the two prototype
   crates. It is not a functional-correctness proof, and the limitations in
   "What is verified, and what is not" still apply. The benchmark numbers in
