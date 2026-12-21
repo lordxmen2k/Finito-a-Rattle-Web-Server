@@ -1,0 +1,903 @@
+// Copyright 2026 Tico Internet LLC
+// SPDX-License-Identifier: Apache-2.0
+//
+// Finito core: pure configuration-file and command-line parsing. No filesystem,
+// environment, thread or network access lives here; the server resolves and
+// validates values before touching any I/O.
+
+pub const DEFAULT_ROOT: &str = ".";
+pub const DEFAULT_BIND: &str = "127.0.0.1:8080";
+pub const DEFAULT_LOOPS_MAX: usize = 8;
+pub const DEFAULT_MAX_CONNS: usize = 4096;
+pub const DEFAULT_READ_TIMEOUT_MS: u64 = 10000;
+pub const DEFAULT_WRITE_TIMEOUT_MS: u64 = 30000;
+pub const DEFAULT_KEEPALIVE_REQUESTS: u32 = 1000;
+pub const DEFAULT_MAX_HEAD_BYTES: usize = 16384;
+pub const DEFAULT_MAX_TARGET_BYTES: usize = 8192;
+pub const DEFAULT_INDEX_FILE: &str = "index.html";
+pub const DEFAULT_SERVER_HEADER: bool = true;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LogFormat {
+    Combined,
+    Common,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ConfigError {
+    pub line: usize,
+    pub message: String,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct CliError {
+    pub message: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FileConfig {
+    pub root: Option<String>,
+    pub binds: Vec<String>,
+    pub loops: Option<usize>,
+    pub max_connections_per_loop: Option<usize>,
+    pub read_timeout_ms: Option<u64>,
+    pub write_timeout_ms: Option<u64>,
+    pub keepalive_requests: Option<u32>,
+    pub max_head_bytes: Option<usize>,
+    pub max_target_bytes: Option<usize>,
+    pub index_file: Option<String>,
+    pub access_log: Option<String>,
+    pub error_log: Option<String>,
+    pub log_format: Option<LogFormat>,
+    pub metrics_path: Option<String>,
+    pub server_header: Option<bool>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CliOptions {
+    pub config_path: Option<String>,
+    pub root: Option<String>,
+    pub binds: Vec<String>,
+    pub loops: Option<usize>,
+    pub check: bool,
+    pub version: bool,
+    pub help: bool,
+    pub positional_root: Option<String>,
+    pub positional_bind: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Settings {
+    pub root: String,
+    pub binds: Vec<String>,
+    pub loops: usize,
+    pub max_connections_per_loop: usize,
+    pub read_timeout_ms: u64,
+    pub write_timeout_ms: u64,
+    pub keepalive_requests: u32,
+    pub max_head_bytes: usize,
+    pub max_target_bytes: usize,
+    pub index_file: String,
+    pub access_log: String,
+    pub error_log: String,
+    pub log_format: LogFormat,
+    pub metrics_path: String,
+    pub server_header: bool,
+}
+
+fn copy_str(text: &str) -> String {
+    let mut out = String::new();
+    out.push_str(text);
+    out
+}
+
+fn config_error(line: usize, message: String) -> ConfigError {
+    ConfigError { line, message }
+}
+
+fn cli_error(message: String) -> CliError {
+    CliError { message }
+}
+
+fn is_blank(byte: u8) -> bool {
+    byte == b' ' || byte == b'\t' || byte == b'\r'
+}
+
+fn trim_ascii_ws(text: &str) -> &str {
+    let bytes = text.as_bytes();
+    let mut start = 0;
+    while start < bytes.len() && is_blank(bytes[start]) {
+        start += 1;
+    }
+    let mut end = bytes.len();
+    while end > start && is_blank(bytes[end - 1]) {
+        end -= 1;
+    }
+    match text.split_at_checked(start) {
+        Some(pair) => match pair.1.split_at_checked(end - start) {
+            Some(inner) => inner.0,
+            None => pair.1,
+        },
+        None => text,
+    }
+}
+
+fn printable_ascii(bytes: &[u8]) -> bool {
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] < 0x20 || bytes[i] > 0x7e {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn parse_quoted(raw: &[u8], line: usize) -> Result<String, ConfigError> {
+    let mut out: Vec<u8> = Vec::new();
+    let mut i = 1;
+    let mut closed = false;
+    while i < raw.len() {
+        let byte = raw[i];
+        if byte == b'"' {
+            closed = true;
+            i += 1;
+            break;
+        }
+        if byte == b'\\' {
+            i += 1;
+            if i >= raw.len() {
+                return Err(config_error(line, copy_str("unterminated quoted value")));
+            }
+            let escaped = raw[i];
+            let decoded = if escaped == b'\\' {
+                b'\\'
+            } else if escaped == b'"' {
+                b'"'
+            } else if escaped == b'n' {
+                b'\n'
+            } else if escaped == b't' {
+                b'\t'
+            } else if escaped == b'r' {
+                b'\r'
+            } else {
+                return Err(config_error(line, copy_str("unknown escape in quoted value")));
+            };
+            out.push(decoded);
+            i += 1;
+        } else {
+            if byte < 0x20 || byte > 0x7e {
+                return Err(config_error(line, copy_str("non-printable byte in quoted value")));
+            }
+            out.push(byte);
+            i += 1;
+        }
+    }
+    if !closed {
+        return Err(config_error(line, copy_str("unterminated quoted value")));
+    }
+    while i < raw.len() {
+        if !is_blank(raw[i]) {
+            return Err(config_error(line, copy_str("unexpected text after quoted value")));
+        }
+        i += 1;
+    }
+    match String::from_utf8(out) {
+        Ok(value) => Ok(value),
+        Err(_) => Err(config_error(line, copy_str("invalid UTF-8 in quoted value"))),
+    }
+}
+
+fn parse_value(raw_line_value: &str, line: usize, key: &str) -> Result<String, ConfigError> {
+    let bytes = raw_line_value.as_bytes();
+    if bytes.len() == 0 {
+        return Err(config_error(
+            line,
+            format!("missing value for '{}'", key),
+        ));
+    }
+    if bytes[0] == b'"' {
+        return parse_quoted(bytes, line);
+    }
+    let mut i = 0;
+    while i < bytes.len() {
+        let c = bytes[i];
+        if is_blank(c) {
+            return Err(config_error(line, copy_str("unexpected text after value")));
+        }
+        if c < 0x21 || c > 0x7e {
+            return Err(config_error(line, copy_str("invalid byte in value")));
+        }
+        i += 1;
+    }
+    match String::from_utf8(bytes.to_vec()) {
+        Ok(value) => Ok(value),
+        Err(_) => Err(config_error(line, copy_str("invalid UTF-8 in value"))),
+    }
+}
+
+fn parse_unsigned(text: &str) -> Option<u64> {
+    let bytes = text.as_bytes();
+    if bytes.len() == 0 {
+        return None;
+    }
+    let mut end = bytes.len();
+    let mut multiplier: u64 = 1;
+    if end >= 2 {
+        let a = bytes[end - 2];
+        let b = bytes[end - 1];
+        if a == b'K' && b == b'i' {
+            multiplier = 1024;
+            end -= 2;
+        } else if a == b'M' && b == b'i' {
+            multiplier = 1024 * 1024;
+            end -= 2;
+        } else if a == b'G' && b == b'i' {
+            multiplier = 1024 * 1024 * 1024;
+            end -= 2;
+        }
+    }
+    if multiplier == 1 && end >= 1 {
+        let last = bytes[end - 1];
+        if last == b'K' {
+            multiplier = 1024;
+            end -= 1;
+        } else if last == b'M' {
+            multiplier = 1024 * 1024;
+            end -= 1;
+        } else if last == b'G' {
+            multiplier = 1024 * 1024 * 1024;
+            end -= 1;
+        }
+    }
+    if end == 0 {
+        return None;
+    }
+    let mut value: u64 = 0;
+    let mut digits = 0;
+    let mut i = 0;
+    while i < end {
+        let c = bytes[i];
+        if c == b'_' {
+            i += 1;
+            continue;
+        }
+        if c < b'0' || c > b'9' {
+            return None;
+        }
+        let digit = (c - b'0') as u64;
+        value = value.checked_mul(10)?;
+        value = value.checked_add(digit)?;
+        digits += 1;
+        i += 1;
+    }
+    if digits == 0 {
+        return None;
+    }
+    value.checked_mul(multiplier)
+}
+
+fn parse_bool_value(text: &str) -> Option<bool> {
+    if text == "true" {
+        Some(true)
+    } else if text == "false" {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+fn duplicate_key(cfg: &FileConfig, key: &str) -> bool {
+    if key == "root" {
+        return cfg.root.is_some();
+    }
+    if key == "loops" {
+        return cfg.loops.is_some();
+    }
+    if key == "max_connections_per_loop" {
+        return cfg.max_connections_per_loop.is_some();
+    }
+    if key == "read_timeout_ms" {
+        return cfg.read_timeout_ms.is_some();
+    }
+    if key == "write_timeout_ms" {
+        return cfg.write_timeout_ms.is_some();
+    }
+    if key == "keepalive_requests" {
+        return cfg.keepalive_requests.is_some();
+    }
+    if key == "max_head_bytes" {
+        return cfg.max_head_bytes.is_some();
+    }
+    if key == "max_target_bytes" {
+        return cfg.max_target_bytes.is_some();
+    }
+    if key == "index_file" {
+        return cfg.index_file.is_some();
+    }
+    if key == "access_log" {
+        return cfg.access_log.is_some();
+    }
+    if key == "error_log" {
+        return cfg.error_log.is_some();
+    }
+    if key == "log_format" {
+        return cfg.log_format.is_some();
+    }
+    if key == "metrics_path" {
+        return cfg.metrics_path.is_some();
+    }
+    if key == "server_header" {
+        return cfg.server_header.is_some();
+    }
+    false
+}
+
+pub fn parse_config(text: &str) -> Result<FileConfig, ConfigError> {
+    let mut cfg = FileConfig::default();
+    let mut line_no: usize = 0;
+    for raw_line in text.lines() {
+        line_no += 1;
+        let line = trim_ascii_ws(raw_line);
+        if line.len() == 0 || line.starts_with("#") {
+            continue;
+        }
+        let pair = match line.split_once('=') {
+            Some(value) => value,
+            None => return Err(config_error(line_no, copy_str("missing '='"))),
+        };
+        let key = trim_ascii_ws(pair.0);
+        let raw_value = trim_ascii_ws(pair.1);
+        if key.len() == 0 {
+            return Err(config_error(line_no, copy_str("missing key")));
+        }
+        let key_bytes = key.as_bytes();
+        if !printable_ascii(key_bytes) {
+            return Err(config_error(line_no, copy_str("invalid key")));
+        }
+        if key != "bind" && duplicate_key(&cfg, key) {
+            return Err(config_error(
+                line_no,
+                format!("duplicate key '{}'", key),
+            ));
+        }
+        let value = match parse_value(raw_value, line_no, key) {
+            Ok(v) => v,
+            Err(error) => return Err(error),
+        };
+
+        if key == "root" {
+            cfg.root = Some(value);
+        } else if key == "bind" {
+            if value.len() == 0 {
+                return Err(config_error(line_no, copy_str("missing value for 'bind'")));
+            }
+            cfg.binds.push(value);
+        } else if key == "loops" {
+            match parse_unsigned(value.as_str()) {
+                Some(number) => {
+                    if number > usize::MAX as u64 {
+                        return Err(config_error(line_no, format!("invalid integer for '{}'", key)));
+                    }
+                    cfg.loops = Some(number as usize);
+                }
+                None => {
+                    return Err(config_error(line_no, format!("invalid integer for '{}'", key)));
+                }
+            }
+        } else if key == "max_connections_per_loop" {
+            match parse_unsigned(value.as_str()) {
+                Some(number) => cfg.max_connections_per_loop = Some(clamp_to_usize(number)?),
+                None => return Err(config_error(line_no, format!("invalid integer for '{}'", key))),
+            }
+        } else if key == "read_timeout_ms" {
+            match parse_unsigned(value.as_str()) {
+                Some(number) => cfg.read_timeout_ms = Some(number),
+                None => return Err(config_error(line_no, format!("invalid integer for '{}'", key))),
+            }
+        } else if key == "write_timeout_ms" {
+            match parse_unsigned(value.as_str()) {
+                Some(number) => cfg.write_timeout_ms = Some(number),
+                None => return Err(config_error(line_no, format!("invalid integer for '{}'", key))),
+            }
+        } else if key == "keepalive_requests" {
+            match parse_unsigned(value.as_str()) {
+                Some(number) => {
+                    if number > u32::MAX as u64 {
+                        return Err(config_error(line_no, format!("invalid integer for '{}'", key)));
+                    }
+                    cfg.keepalive_requests = Some(number as u32);
+                }
+                None => return Err(config_error(line_no, format!("invalid integer for '{}'", key))),
+            }
+        } else if key == "max_head_bytes" {
+            match parse_unsigned(value.as_str()) {
+                Some(number) => cfg.max_head_bytes = Some(clamp_to_usize(number)?),
+                None => return Err(config_error(line_no, format!("invalid integer for '{}'", key))),
+            }
+        } else if key == "max_target_bytes" {
+            match parse_unsigned(value.as_str()) {
+                Some(number) => cfg.max_target_bytes = Some(clamp_to_usize(number)?),
+                None => return Err(config_error(line_no, format!("invalid integer for '{}'", key))),
+            }
+        } else if key == "index_file" {
+            cfg.index_file = Some(value);
+        } else if key == "access_log" {
+            cfg.access_log = Some(value);
+        } else if key == "error_log" {
+            cfg.error_log = Some(value);
+        } else if key == "log_format" {
+            if value == "combined" {
+                cfg.log_format = Some(LogFormat::Combined);
+            } else if value == "common" {
+                cfg.log_format = Some(LogFormat::Common);
+            } else {
+                return Err(config_error(line_no, format!("invalid value for '{}'", key)));
+            }
+        } else if key == "metrics_path" {
+            cfg.metrics_path = Some(value);
+        } else if key == "server_header" {
+            match parse_bool_value(value.as_str()) {
+                Some(flag) => cfg.server_header = Some(flag),
+                None => return Err(config_error(line_no, format!("invalid boolean for '{}'", key))),
+            }
+        } else {
+            return Err(config_error(line_no, format!("unknown key '{}'", key)));
+        }
+    }
+    Ok(cfg)
+}
+
+fn clamp_to_usize(number: u64) -> Result<usize, ConfigError> {
+    if number > usize::MAX as u64 {
+        return Err(config_error(0, copy_str("integer out of range")));
+    }
+    Ok(number as usize)
+}
+
+pub fn parse_cli(args: &[String]) -> Result<CliOptions, CliError> {
+    let mut opts = CliOptions::default();
+    let mut index = 1;
+    let mut positional = 0;
+    while index < args.len() {
+        let arg = args[index].as_str();
+        if arg == "--config" {
+            index += 1;
+            if index >= args.len() {
+                return Err(cli_error(copy_str("missing value for '--config'")));
+            }
+            opts.config_path = Some(args[index].clone());
+        } else if arg == "--root" {
+            index += 1;
+            if index >= args.len() {
+                return Err(cli_error(copy_str("missing value for '--root'")));
+            }
+            opts.root = Some(args[index].clone());
+        } else if arg == "--bind" {
+            index += 1;
+            if index >= args.len() {
+                return Err(cli_error(copy_str("missing value for '--bind'")));
+            }
+            opts.binds.push(args[index].clone());
+        } else if arg == "--loops" {
+            index += 1;
+            if index >= args.len() {
+                return Err(cli_error(copy_str("missing value for '--loops'")));
+            }
+            match parse_unsigned(args[index].as_str()) {
+                Some(number) => {
+                    if number > usize::MAX as u64 {
+                        return Err(cli_error(copy_str("invalid value for '--loops'")));
+                    }
+                    opts.loops = Some(number as usize);
+                }
+                None => return Err(cli_error(copy_str("invalid value for '--loops'"))),
+            }
+        } else if arg == "--check" {
+            opts.check = true;
+        } else if arg == "--version" {
+            opts.version = true;
+        } else if arg == "--help" {
+            opts.help = true;
+        } else if arg.starts_with("--") {
+            return Err(cli_error(format!("unknown option '{}'", arg)));
+        } else {
+            if positional == 0 {
+                opts.positional_root = Some(args[index].clone());
+            } else if positional == 1 {
+                opts.positional_bind = Some(args[index].clone());
+            } else {
+                return Err(cli_error(copy_str("too many positional arguments")));
+            }
+            positional += 1;
+        }
+        index += 1;
+    }
+    Ok(opts)
+}
+
+fn valid_bind(text: &str) -> bool {
+    if text.len() == 0 || text.len() > 256 {
+        return false;
+    }
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] <= 0x20 || bytes[i] > 0x7e {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn valid_log_path(text: &str) -> bool {
+    if text.len() == 0 || text == "-" {
+        return true;
+    }
+    if text.len() > 4096 {
+        return false;
+    }
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] < 0x20 || bytes[i] == 0x7f {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn valid_index(text: &str) -> bool {
+    if text.len() == 0 || text.len() > 128 {
+        return false;
+    }
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'/' || bytes[i] <= 0x20 || bytes[i] > 0x7e {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn valid_metrics_path(text: &str) -> bool {
+    if text.len() == 0 {
+        return true;
+    }
+    if text.len() > 256 || text.as_bytes()[0] != b'/' {
+        return false;
+    }
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let c = bytes[i];
+        if c <= 0x20 || c > 0x7e || c == b'?' {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+pub fn resolve_settings(
+    file: &FileConfig,
+    cli: &CliOptions,
+    default_loops: usize,
+) -> Result<Settings, ConfigError> {
+    let mut root = String::new();
+    if let Some(value) = &cli.root {
+        root.push_str(value.as_str());
+    } else if let Some(value) = &cli.positional_root {
+        root.push_str(value.as_str());
+    } else if let Some(value) = &file.root {
+        root.push_str(value.as_str());
+    } else {
+        root.push_str(DEFAULT_ROOT);
+    }
+    if root.len() == 0 {
+        return Err(config_error(0, copy_str("root: must be non-empty")));
+    }
+    while root.len() > 1 && root.as_bytes()[root.len() - 1] == b'/' {
+        root.pop();
+    }
+
+    let mut binds: Vec<String> = Vec::new();
+    if cli.binds.len() > 0 {
+        let mut i = 0;
+        while i < cli.binds.len() {
+            let item = cli.binds[i].as_str();
+            if !valid_bind(item) {
+                return Err(config_error(0, copy_str("bind: must be non-empty")));
+            }
+            binds.push(copy_str(item));
+            i += 1;
+        }
+    } else if let Some(value) = &cli.positional_bind {
+        if !valid_bind(value.as_str()) {
+            return Err(config_error(0, copy_str("bind: must be non-empty")));
+        }
+        binds.push(copy_str(value.as_str()));
+    } else if file.binds.len() > 0 {
+        let mut i = 0;
+        while i < file.binds.len() {
+            let item = file.binds[i].as_str();
+            if !valid_bind(item) {
+                return Err(config_error(0, copy_str("bind: must be non-empty")));
+            }
+            binds.push(copy_str(item));
+            i += 1;
+        }
+    } else {
+        binds.push(copy_str(DEFAULT_BIND));
+    }
+
+    let loops = match cli.loops {
+        Some(value) => value,
+        None => match file.loops {
+            Some(value) => value,
+            None => {
+                if default_loops < 1 {
+                    1
+                } else if default_loops > DEFAULT_LOOPS_MAX {
+                    DEFAULT_LOOPS_MAX
+                } else {
+                    default_loops
+                }
+            }
+        },
+    };
+    if loops < 1 || loops > DEFAULT_LOOPS_MAX {
+        return Err(config_error(0, copy_str("loops: expected 1..=8")));
+    }
+
+    let max_connections_per_loop = match file.max_connections_per_loop {
+        Some(value) => value,
+        None => DEFAULT_MAX_CONNS,
+    };
+    if max_connections_per_loop < 16 || max_connections_per_loop > 4096 {
+        return Err(config_error(0, copy_str("max_connections_per_loop: expected 16..=4096")));
+    }
+
+    let read_timeout_ms = match file.read_timeout_ms {
+        Some(value) => value,
+        None => DEFAULT_READ_TIMEOUT_MS,
+    };
+    if read_timeout_ms < 100 || read_timeout_ms > 600000 {
+        return Err(config_error(0, copy_str("read_timeout_ms: expected 100..=600000")));
+    }
+
+    let write_timeout_ms = match file.write_timeout_ms {
+        Some(value) => value,
+        None => DEFAULT_WRITE_TIMEOUT_MS,
+    };
+    if write_timeout_ms < 100 || write_timeout_ms > 600000 {
+        return Err(config_error(0, copy_str("write_timeout_ms: expected 100..=600000")));
+    }
+
+    let keepalive_requests = match file.keepalive_requests {
+        Some(value) => value,
+        None => DEFAULT_KEEPALIVE_REQUESTS,
+    };
+    if keepalive_requests < 1 || keepalive_requests > 1000000 {
+        return Err(config_error(0, copy_str("keepalive_requests: expected 1..=1000000")));
+    }
+
+    let max_head_bytes = match file.max_head_bytes {
+        Some(value) => value,
+        None => DEFAULT_MAX_HEAD_BYTES,
+    };
+    if max_head_bytes < 1024 || max_head_bytes > 65536 {
+        return Err(config_error(0, copy_str("max_head_bytes: expected 1024..=65536")));
+    }
+
+    let max_target_bytes = match file.max_target_bytes {
+        Some(value) => value,
+        None => DEFAULT_MAX_TARGET_BYTES,
+    };
+    if max_target_bytes < 256 || max_target_bytes > 16384 {
+        return Err(config_error(0, copy_str("max_target_bytes: expected 256..=16384")));
+    }
+
+    let index_file = match &file.index_file {
+        Some(value) => copy_str(value.as_str()),
+        None => copy_str(DEFAULT_INDEX_FILE),
+    };
+    if !valid_index(index_file.as_str()) {
+        return Err(config_error(0, copy_str("index_file: must be non-empty and contain no '/'")));
+    }
+
+    let access_log = match &file.access_log {
+        Some(value) => copy_str(value.as_str()),
+        None => String::new(),
+    };
+    if !valid_log_path(access_log.as_str()) {
+        return Err(config_error(0, copy_str("access_log: invalid path")));
+    }
+    let error_log = match &file.error_log {
+        Some(value) => copy_str(value.as_str()),
+        None => String::new(),
+    };
+    if !valid_log_path(error_log.as_str()) {
+        return Err(config_error(0, copy_str("error_log: invalid path")));
+    }
+
+    let log_format = match file.log_format {
+        Some(value) => value,
+        None => LogFormat::Combined,
+    };
+
+    let metrics_path = match &file.metrics_path {
+        Some(value) => copy_str(value.as_str()),
+        None => String::new(),
+    };
+    if !valid_metrics_path(metrics_path.as_str()) {
+        return Err(config_error(0, copy_str("metrics_path: must start with '/'")));
+    }
+
+    let server_header = match file.server_header {
+        Some(value) => value,
+        None => DEFAULT_SERVER_HEADER,
+    };
+
+    Ok(Settings {
+        root,
+        binds,
+        loops,
+        max_connections_per_loop,
+        read_timeout_ms,
+        write_timeout_ms,
+        keepalive_requests,
+        max_head_bytes,
+        max_target_bytes,
+        index_file,
+        access_log,
+        error_log,
+        log_format,
+        metrics_path,
+        server_header,
+    })
+}
+
+pub fn usage_text() -> String {
+    let mut out = String::new();
+    out.push_str("Usage: finito [OPTIONS] [ROOT [BIND_ADDR]]\n");
+    out.push_str("\n");
+    out.push_str("Options:\n");
+    out.push_str("  --config PATH   Load configuration from PATH\n");
+    out.push_str("  --root PATH     Document root (overrides config)\n");
+    out.push_str("  --bind ADDR     Bind address (repeatable; overrides config)\n");
+    out.push_str("  --loops N       Epoll event-loop threads (1..=8)\n");
+    out.push_str("  --check         Validate configuration and exit\n");
+    out.push_str("  --version       Print version and exit\n");
+    out.push_str("  --help          Print this help and exit\n");
+    out
+}
+
+pub fn version_text(version: &str) -> String {
+    format!("Finito {}", version)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_a_complete_config() {
+        let bad = parse_config("read_timeout_ms = 10s\n");
+        assert!(bad.is_err(), "10s is not a supported suffix");
+        let cfg = parse_config(
+            "root = \"/srv/site\"\nbind = \"127.0.0.1:8080\"\nbind = \"[::1]:8081\"\nloops = 4\nkeepalive_requests = 1_000\nmax_head_bytes = 16Ki\nserver_header = false\nmetrics_path = \"/metrics\"\nlog_format = common\n",
+        )
+        .unwrap();
+        assert!(cfg.root.unwrap() == "/srv/site");
+        assert!(cfg.binds.len() == 2);
+        assert!(cfg.binds[0] == "127.0.0.1:8080");
+        assert!(cfg.binds[1] == "[::1]:8081");
+        assert!(cfg.loops == Some(4));
+        assert!(cfg.keepalive_requests == Some(1000));
+        assert!(cfg.max_head_bytes == Some(16384));
+        assert!(cfg.server_header == Some(false));
+        assert!(cfg.log_format == Some(LogFormat::Common));
+    }
+
+    #[test]
+    fn parses_quoted_values_and_comments() {
+        let cfg = parse_config("root = \"/a b\\\\c\\\"d\"\n# comment\n\n").unwrap();
+        assert!(cfg.root.unwrap() == "/a b\\c\"d");
+        let empty_log = parse_config("access_log = \"\"\n").unwrap();
+        assert!(empty_log.access_log.unwrap() == "");
+    }
+
+    #[test]
+    fn rejects_malformed_lines() {
+        assert!(parse_config("nope = 1\n").unwrap_err().message.contains("unknown key 'nope'"));
+        assert!(parse_config("root = \"/a\"\nroot = \"/b\"\n")
+            .unwrap_err()
+            .message
+            .contains("duplicate key 'root'"));
+        assert!(parse_config("loops = 4x\n").unwrap_err().message.contains("invalid integer"));
+        assert!(parse_config("server_header = yes\n")
+            .unwrap_err()
+            .message
+            .contains("invalid boolean"));
+        assert!(parse_config("root = \"unterminated\n")
+            .unwrap_err()
+            .message
+            .contains("unterminated"));
+        assert!(parse_config("root = \"/a\" junk\n")
+            .unwrap_err()
+            .message
+            .contains("unexpected text"));
+        assert!(parse_config("root noequals\n").unwrap_err().message.contains("missing '='"));
+    }
+
+    #[test]
+    fn parses_cli_and_precedence() {
+        let args = vec![
+            copy_str("finito"),
+            copy_str("--config"),
+            copy_str("/etc/finito.conf"),
+            copy_str("--bind"),
+            copy_str("127.0.0.1:9000"),
+            copy_str("--loops"),
+            copy_str("2"),
+        ];
+        let cli = parse_cli(&args).unwrap();
+        assert!(cli.config_path.as_deref() == Some("/etc/finito.conf"));
+        assert!(cli.binds.len() == 1 && cli.binds[0] == "127.0.0.1:9000");
+        assert!(cli.loops == Some(2));
+
+        let legacy = parse_cli(&[
+            copy_str("finito"),
+            copy_str("/site"),
+            copy_str("127.0.0.1:8081"),
+        ])
+        .unwrap();
+        assert!(legacy.positional_root.as_deref() == Some("/site"));
+        assert!(legacy.positional_bind.as_deref() == Some("127.0.0.1:8081"));
+
+        assert!(parse_cli(&[copy_str("finito"), copy_str("--nope")])
+            .unwrap_err()
+            .message
+            .contains("unknown option"));
+        assert!(parse_cli(&[
+            copy_str("finito"),
+            copy_str("a"),
+            copy_str("b"),
+            copy_str("c"),
+        ])
+        .unwrap_err()
+        .message
+        .contains("too many positional"));
+    }
+
+    #[test]
+    fn resolves_defaults_and_ranges() {
+        let file = parse_config("root = \"/site/\"\nloops = 3\n").unwrap();
+        let cli = parse_cli(&[copy_str("finito")]).unwrap();
+        let settings = resolve_settings(&file, &cli, 7).unwrap();
+        assert!(settings.root == "/site");
+        assert!(settings.binds.len() == 1 && settings.binds[0] == "127.0.0.1:8080");
+        assert!(settings.loops == 3);
+        assert!(settings.max_connections_per_loop == 4096);
+        assert!(settings.read_timeout_ms == 10000);
+        assert!(settings.index_file == "index.html");
+        assert!(settings.log_format == LogFormat::Combined);
+        assert!(settings.server_header == true);
+
+        let bad = parse_config("loops = 99\n").unwrap();
+        assert!(resolve_settings(&bad, &cli, 4)
+            .unwrap_err()
+            .message
+            .contains("loops: expected 1..=8"));
+        let bad_metrics = parse_config("metrics_path = metrics\n").unwrap();
+        assert!(resolve_settings(&bad_metrics, &cli, 4)
+            .unwrap_err()
+            .message
+            .contains("metrics_path"));
+    }
+}

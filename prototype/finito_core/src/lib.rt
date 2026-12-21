@@ -10,6 +10,12 @@
 pub const MAX_HEAD_BYTES: usize = 16384;
 pub const MAX_TARGET_BYTES: usize = 8192;
 
+pub mod config;
+pub use config::{
+    parse_cli, parse_config, resolve_settings, usage_text, version_text, CliError, CliOptions,
+    ConfigError, FileConfig, LogFormat, Settings,
+};
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Method {
     Get,
