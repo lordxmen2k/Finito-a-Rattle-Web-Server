@@ -19,21 +19,30 @@ results:
   — feasibility study for running a static-origin server on Rattle.
 - [`prototype/finito_core/src/lib.rt`](prototype/finito_core/src/lib.rt) —
   proved core library: request-head parsing, path policy, ranges, ETags,
-  conditional requests, MIME mapping, unit tests.
+  conditional requests, MIME mapping, log timestamp helpers, unit tests.
+- [`prototype/finito_core/src/config.rt`](prototype/finito_core/src/config.rt) —
+  proved pure configuration-file and CLI parsing/validation.
 - [`prototype/finito/src/main.rt`](prototype/finito/src/main.rt) — proved
-  server binary: epoll event loops with nonblocking sockets, `EPOLLEXCLUSIVE`
-  shared listener, `GET`/`HEAD` file server with per-connection state machines,
-  `sendfile` for large bodies, `.br`/`.gz` sidecar negotiation and graceful
-  shutdown.
+  server binary: epoll event loops with nonblocking sockets, multiple
+  `EPOLLEXCLUSIVE` listeners, `GET`/`HEAD` file server with per-connection state
+  machines, `sendfile` for large bodies, `.br`/`.gz` sidecar negotiation,
+  validated CLI/config, safe `SIGHUP` reload and graceful shutdown.
+- [`prototype/finito/src/logging.rt`](prototype/finito/src/logging.rt) and
+  [`prototype/finito/src/metrics.rt`](prototype/finito/src/metrics.rt) — access/
+  error logging and Prometheus counters/exposition.
 - [`prototype/finito/proofs/Lib.antt`](prototype/finito/proofs/Lib.antt) —
   default proof tactic file that discharges `sendfile`'s offset proof goal.
 - [`prototype/tests/test_finito.py`](prototype/tests/test_finito.py) — raw-socket
-  end-to-end suite (139 checks).
+  end-to-end suite (173 checks).
 - [`prototype/verify.sh`](prototype/verify.sh) — query, build, unit-test and
   integration driver.
+- [`prototype/config/finito.conf.example`](prototype/config/finito.conf.example),
+  [`prototype/Dockerfile`](prototype/Dockerfile),
+  [`prototype/contrib/finito.service`](prototype/contrib/finito.service),
+  [`prototype/release.sh`](prototype/release.sh) — sample config and packaging.
 - [`prototype/dist/finito`](prototype/dist/finito) — verified Linux x86-64
-  binary, 345,616 bytes, sha256
-  `958c61d794c45bfd658fa7cf74522e600350f6b7eae03a37fc59488f23be5e2b`.
+  binary, 444,584 bytes, sha256
+  `a07ffee19a099ff5dc29df48492881ca2957e2712abcaf0d0fd1ef2c41c8ee67`.
 - [`prototype/results/`](prototype/results/) — logs from the recorded
   verification run (`verify.log`, `integration.log`), plus benchmark summary,
   capability probes, raw load-generator logs and CPU/RSS samples under
@@ -48,9 +57,18 @@ compiler (`build/rattle` sha256 `f33002fb…`):
 
 - `bazel build //prototype/finito_core:finito_core` — succeeded (proved).
 - `bazel build //prototype/finito:finito` — succeeded (verdict check passed).
-- `bazel test //prototype/finito_core:finito_core_test` — `11 passed, 0 failed`.
-- `python3 prototype/tests/test_finito.py <binary>` — `ALL 139 CHECKS PASSED`.
+- `bazel test //prototype/finito_core:finito_core_test` — `17 passed, 0 failed`.
+- `python3 prototype/tests/test_finito.py <binary>` — `ALL 173 CHECKS PASSED`.
 - `bash prototype/verify.sh all` — exit 0.
+
+Phase A operations shell complete: validated config file and CLI (`--config`,
+`--check`, `--version`, `--help`), multiple bind listeners, access/error logs,
+Prometheus metrics endpoint, safe `SIGHUP` reload and packaging (sample config,
+Dockerfile, systemd unit, release script). Remaining priorities: static HTTP
+parity (conditional headers, multi-range, directory/error customisation,
+configurable MIME/cache/security headers, method policy, UTF-8 paths, opt-in
+symlinks, basic auth/IP/rate limits), IPv6/Unix sockets/virtual hosts,
+performance evidence, reliability/fuzzing, and pure-Rattle dynamic gzip.
 
 Performance (loopback, container, 2026-12-21; epoll event-loop build):
 keep-alive median throughput at c=100 is 516,539 req/s at 1 KiB (124% of

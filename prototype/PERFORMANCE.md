@@ -5,8 +5,13 @@ Measured 2026-12-21 (UTC) in the Docker build container. Raw logs:
 harness: `prototype/bench/` (`run_bench.sh`, `fixture.py`, `summarize.py`,
 `sampler.py`, `load_client.c`, `cold_probe.py`, `head_load.py`).
 
-Finito binary measured: `prototype/dist/finito`, 345,616 bytes, sha256
+Finito binary measured in this campaign (event-loop build before the Phase A
+operations shell): 345,616 bytes, sha256
 `958c61d794c45bfd658fa7cf74522e600350f6b7eae03a37fc59488f23be5e2b`.
+The current `prototype/dist/finito` (Phase A, 444,584 bytes, sha256
+`a07ffee19a099ff5dc29df48492881ca2957e2712abcaf0d0fd1ef2c41c8ee67`) is covered
+by a short smoke run rather than a repeat of the full campaign; see the Phase A
+smoke note below.
 
 ## TL;DR
 
@@ -91,7 +96,7 @@ throughput.
 
 | Server | Version | Configuration notes |
 |---|---|---|
-| Finito | build `958c61d7…` | defaults: epoll event loops (`min(available_parallelism, 8)`, 4 in this container) with nonblocking sockets and a shared nonblocking listener registered with `EPOLLEXCLUSIVE`; ≤4096 connections/loop; per-connection input/output buffers reused across keep-alive/pipelining; bodies ≤64 KiB written with the head in one buffered write, larger bodies sent with `sendfile` (`EPOLLOUT` on `EAGAIN`); precompressed `.br`/`.gz` sidecars supported (not exercised by these clients, which send no `Accept-Encoding`); 1000 requests/connection (final response announces `Connection: close`); 10 s read / 30 s write deadlines swept every 100 ms; graceful `SIGINT`/`SIGTERM`/`SIGHUP` shutdown |
+| Finito | build `958c61d7…` | defaults: epoll event loops (`min(available_parallelism, 8)`, 4 in this container) with nonblocking sockets and a shared nonblocking listener registered with `EPOLLEXCLUSIVE`; ≤4096 connections/loop; per-connection input/output buffers reused across keep-alive/pipelining; bodies ≤64 KiB written with the head in one buffered write, larger bodies sent with `sendfile` (`EPOLLOUT` on `EAGAIN`); precompressed `.br`/`.gz` sidecars supported (not exercised by these clients, which send no `Accept-Encoding`); 1000 requests/connection (final response announces `Connection: close`); 10 s read / 30 s write deadlines swept every 100 ms; graceful `SIGINT`/`SIGTERM`/`SIGHUP` shutdown (benchmark build; Phase A changes `SIGHUP` to config reload) |
 | nginx | 1.24.0 (Ubuntu) | 4 worker processes, `sendfile on`, `tcp_nopush on`, `tcp_nodelay on`, `keepalive_timeout 65`, `keepalive_requests 1000`, `access_log off`, HTTP/1.1 |
 | lighttpd | 1.4.74 (Ubuntu) | single process/event loop, `server.max-keep-alive-requests 1000`, `mod_indexfile` only, no access logging |
 | Caddy | 2.11.9 | `file_server`, `admin off`, `auto_https off`, plain HTTP (HTTP/2 and HTTP/3 skipped by Caddy without TLS), `GOMAXPROCS=4` |
@@ -106,7 +111,8 @@ the bounded worker-thread pool to epoll event loops with nonblocking sockets
 10 s/30 s deadlines, and per-loop scratch buffers plus per-connection
 input/output buffers are reused. Precompressed `.br`/`.gz` sidecar negotiation
 was added in `finito_core` and the server (unit test
-`parses_accept_encodings`; 30 new integration checks, 139 total). The harness
+`parses_accept_encodings`; 30 new integration checks, 139 at that round and
+173 after the Phase A operations shell). The harness
 gained `bench/load_client.c` for HEAD and HTTP/1.0 keep-alive (the previous
 Python HEAD client and single-threaded `ab` were client-limited) and
 `bench/cold_probe.py` for cold-cache latency using `posix_fadvise`.

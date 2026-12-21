@@ -38,12 +38,12 @@ the matrix does not mean the feature was enabled in the benchmark config.
 | HTTP/3 / QUIC | ❌ | ❌ (not in 1.24.0 build) | ✅ (built-in; TLS) | ❌ (no H3 module in this build) |
 | TLS / HTTPS | ❌ | ✅ (OpenSSL 3.0.13) | ✅ | ✅ (mod_openssl.so) |
 | Automatic TLS (ACME) | ❌ | ❌ (external client) | ✅ (built-in) | ❌ (external client) |
-| IPv6 | ⚠️ single listener only; IPv6 literal untested | ✅ | ✅ | ✅ |
+| IPv6 | ⚠️ IPv6 literal accepted syntactically, not exercised; multiple IPv4 binds tested | ✅ | ✅ | ✅ |
 | Unix domain sockets | ❌ | ✅ | ✅ | ✅ |
-| Multiple listening addresses | ❌ (one) | ✅ | ✅ | ✅ |
+| Multiple listening addresses | ✅ repeatable `bind`; every listener cloned into every loop | ✅ | ✅ | ✅ |
 | Virtual hosts (name-based routing) | ❌ (one root) | ✅ | ✅ | ✅ (mod_evhost / mod_simple_vhost) |
-| Strict request-head limits | ✅ fixed 16 KiB head / 8 KiB target | ✅ configurable | ✅ configurable | ✅ configurable |
-| Configurable timeouts | ❌ fixed 10 s read / 30 s write | ✅ | ✅ | ✅ |
+| Strict request-head limits | ✅ configurable `max_head_bytes` (1024..65536, default 16 KiB) and `max_target_bytes` (256..16384, default 8 KiB) | ✅ configurable | ✅ configurable | ✅ configurable |
+| Configurable timeouts | ✅ `read_timeout_ms` / `write_timeout_ms` (100..600000, defaults 10 s / 30 s) | ✅ | ✅ | ✅ |
 | Configurable per-IP rate / connection limits | ❌ | ✅ (limit_req / limit_conn) | ❌ standard build (plugin) | ⚠️ global `server.max-connections` only |
 
 ### Static file serving and HTTP semantics
@@ -62,7 +62,7 @@ the matrix does not mean the feature was enabled in the benchmark config.
 | Cache-Control / Expires / custom headers | ❌ fixed `public, max-age=60` | ✅ (add_header, expires) | ✅ (header) | ✅ (mod_expire, mod_setenv) |
 | Configurable MIME map | ❌ fixed table | ✅ | ✅ | ✅ |
 | Directory index (`index.html`) | ✅ | ✅ | ✅ | ✅ |
-| Configurable index file names | ❌ | ✅ | ✅ | ✅ |
+| Configurable index file names | ✅ `index_file` (default `index.html`) | ✅ | ✅ | ✅ |
 | Directory trailing-slash redirect | ❌ (`/sub` and `/sub/` both 200) | ✅ 301 | ✅ 308 | ✅ 301 |
 | Directory listing / autoindex | ❌ | ✅ (autoindex) | ⚠️ optional `browse` | ✅ (mod_dirlisting) |
 | Custom error pages | ❌ empty bodies | ✅ (error_page) | ✅ (error handler) | ✅ (server.errorfile-prefix) |
@@ -83,8 +83,8 @@ the matrix does not mean the feature was enabled in the benchmark config.
 |---|---|---|---|---|
 | Event-driven I/O | ✅ epoll event loops with nonblocking sockets; per-connection read/write/sendfile state machine and deadlines | ✅ epoll | ✅ Go netpoller | ✅ epoll |
 | Zero-copy file transfer (`sendfile`) | ✅ `sendfile` for bodies > 64 KiB; head + ≤ 64 KiB body written together in one contiguous buffer write | ✅ (sendfile on) | ✅ (Go sendfile path on plain HTTP) | ✅ (linux-sendfile) |
-| Multi-core serving model | ✅ up to `min(available_parallelism, 8)` epoll loops (4 in the benchmark container) sharing one nonblocking listener via `EPOLLEXCLUSIVE`; accept batches bounded for fairness | ✅ worker processes | ✅ goroutines | ⚠️ single event-loop process |
-| Bounded connection count / timeouts | ✅ ≤4096 connections per loop (16k at 4 loops), 100 ms epoll timeout, 10 s read / 30 s write deadlines, idle/partial connections closed on shutdown | ✅ | ✅ | ✅ (max connections) |
+| Multi-core serving model | ✅ `loops` epoll loops (default `min(available_parallelism, 8)`, 1..8; 4 in the benchmark container), each cloning every configured nonblocking listener via `EPOLLEXCLUSIVE`; accept batches bounded for fairness | ✅ worker processes | ✅ goroutines | ⚠️ single event-loop process |
+| Bounded connection count / timeouts | ✅ configurable `max_connections_per_loop` (16..4096, default 4096), 100 ms epoll timeout, configurable read/write deadlines (defaults 10 s / 30 s), idle/partial connections closed on shutdown | ✅ | ✅ | ✅ (max connections) |
 | Preallocated response buffers | ✅ per-loop reusable Scratch strings/ETag; per-connection input/output `Vec`s reused across keep-alive requests and pipelining | ✅ | ✅ | ✅ |
 | Measured keep-alive throughput vs nginx | See `PERFORMANCE.md`: above nginx at 1 KiB (124%), c=16 (126%), c=1000 (127%), HEAD (111%), Range (123%) and If-None-Match (105%); 94% at 64 KiB, 78% at 1 MiB, 100% at 8 MiB | 100% (baseline) | far below | far below |
 | Measured `Connection: close` throughput vs nginx | See `PERFORMANCE.md`: 140,841 vs 156,603 req/s (90%), event-loop accept and writes | 100% (baseline) | below | below |
@@ -95,17 +95,17 @@ See [`PERFORMANCE.md`](PERFORMANCE.md) for method, tables and caveats.
 
 | Capability | Finito | nginx 1.24.0 | Caddy 2.11.9 | lighttpd 1.4.74 |
 |---|---|---|---|---|
-| Configuration file | ❌ CLI args only (`root`, `bind_addr`) | ✅ | ✅ (Caddyfile / JSON / admin API) | ✅ |
-| Graceful configuration reload | ❌ | ✅ | ✅ (reload / admin API) | — not verified |
-| Graceful shutdown / connection drain | ✅ `SIGTERM`/`SIGINT`/`SIGHUP`: stop accepting, drain in-flight work up to 2 s, idle keep-alive connections close | ✅ | ✅ | — not verified |
-| Access log | ❌ | ✅ | ✅ (`log` directive) | ✅ (mod_accesslog) |
-| Error / diagnostic log | ❌ (startup line only) | ✅ | ✅ | ✅ |
-| Metrics endpoint | ❌ | ⚠️ stub_status (basic) | ✅ (metrics handler + admin API) | ⚠️ mod_status (basic) |
+| Configuration file | ✅ strict line format, 15 keys, defaults/ranges/duplicates/unknown keys fail closed with `line N:` messages | ✅ | ✅ (Caddyfile / JSON / admin API) | ✅ |
+| Graceful configuration reload | ✅ `SIGHUP` reparses config, rejects `bind`/`loops`/`max_connections_per_loop` changes with restart error, atomically swaps config and reopened logs, logs `config reloaded`/failure, increments counter | ✅ | ✅ (reload / admin API) | — not verified |
+| Graceful shutdown / connection drain | ✅ `SIGTERM`/`SIGINT`: stop accepting, drain in-flight work up to 2 s, idle keep-alive connections close; `SIGHUP` reloads instead | ✅ | ✅ | — not verified |
+| Access log | ✅ combined/common, stdout via `-` or append file, sanitised fields | ✅ | ✅ (`log` directive) | ✅ (mod_accesslog) |
+| Error / diagnostic log | ✅ timestamped `YYYY-MM-DDTHH:MM:SSZ level message` on stderr (`-`) or append file; startup/reload/shutdown events | ✅ | ✅ | ✅ |
+| Metrics endpoint | ✅ configurable `metrics_path`, Prometheus text counters, HEAD, no-store (no histograms) | ⚠️ stub_status (basic) | ✅ (metrics handler + admin API) | ⚠️ mod_status (basic) |
 | Daemonization | ❌ foreground only | ✅ | ❌ foreground-first (service manager) | ✅ |
-| Privilege drop | ❌ | ✅ (master root → worker user) | ❌ built-in (run as service user) | ✅ (`server.username` / `groupname`) |
-| systemd service integration | ❌ | ✅ (package unit) | ✅ (service docs/package) | ✅ (package unit) |
-| Official container image | ❌ | ✅ | ✅ | ✅ |
-| Distribution packaging | ❌ prototype only | ✅ apt etc. | ✅ binaries / apt / containers | ✅ apt / containers |
+| Privilege drop | ❌ no built-in drop; unit/image run as non-root service user | ✅ (master root → worker user) | ❌ built-in (run as service user) | ✅ (`server.username` / `groupname`) |
+| systemd service integration | ✅ `contrib/finito.service` with `ExecReload` and hardening directives | ✅ (package unit) | ✅ (service docs/package) | ✅ (package unit) |
+| Official container image | ⚠️ minimal `Dockerfile` provided; no published image | ✅ | ✅ | ✅ |
+| Distribution packaging | ⚠️ binary, Dockerfile, systemd unit and offline `release.sh` with SHA256SUMS; no distro package yet | ✅ apt etc. | ✅ binaries / apt / containers | ✅ apt / containers |
 
 ### Security and assurance
 
@@ -201,16 +201,28 @@ server. Status of every item is currently **open** unless noted.
    - Evidence: integration tests at the 64 KiB boundary (`boundary.bin` 65536
      bytes, `boundary_plus.bin` 65537 bytes, 200 KB `big.bin` full/range/HEAD)
      and the 1 MiB / 8 MiB rows in `PERFORMANCE.md`.
-3. **Configuration file and validated CLI.**
-   - Root(s), bind address(es), limits (head/target), timeouts, keep-alive
-     request cap, index file, MIME map, cache headers, error pages, logging.
-   - Fail closed on unknown/invalid config at startup.
-   - *Why:* nothing operational can be tuned without recompiling today.
-4. **Logging and observability.**
-   - Access log and error log (at least structured text), request counters,
-     bytes, active connections; optional `/metrics` endpoint.
-   - *Why:* zero visibility into a running server; every comparison server has
-     this.
+3. **Configuration file and validated CLI.** ✅ **Closed (2026-12-21) for the
+   operations shell.**
+   - Pure `finito_core/src/config.rt` parses the line-based config format and
+     CLI flags with strict validation, defaults, ranges, quoted escapes and
+     `line N:` errors; `config/finito.conf.example` covers every key.
+   - Server supports `--config`, `--root`, repeatable `--bind`, `--loops`,
+     `--check`, `--version`, `--help` and legacy positional arguments, plus
+     runtime head/target limits, timeouts, keep-alive cap, index file, logging,
+     metrics and header toggle. MIME map, cache headers and error pages remain
+     P1 (#7/#8).
+   - Evidence: 5 config unit tests (`parses_a_complete_config`,
+     `parses_quoted_values_and_comments`, `rejects_malformed_lines`,
+     `parses_cli_and_precedence`, `resolves_defaults_and_ranges`) and the
+     `CLI and config file` integration checks.
+4. **Logging and observability.** ✅ **Closed (2026-12-21).**
+   - Access log (`combined`/`common`, timestamped CLF, referer/UA, sanitised
+     fields) and error log (`ISO8601Z` level message) with file or
+     stdout/stderr sinks; failed writes disable the sink without crashing.
+   - Prometheus text endpoint (`metrics_path`) with requests, 2xx/3xx/4xx/5xx,
+     bytes, accepted/active connections, reloads and uptime; atomic counters.
+   - Evidence: `PASS access and error logs`, `PASS metrics endpoint` and 15
+     associated integration checks.
 5. **Preallocated response buffer / fewer allocations.** ✅ **Closed
    (2026-12-21).**
    - Reusable relative-path/path/sidecar strings and ETag live in a per-loop
@@ -252,8 +264,8 @@ server. Status of every item is currently **open** unless noted.
      ignored.
    - Dynamic gzip/zstd/brotli remains open: Rattle's std exposes no compressor
      (no deflate, brotli or zstd primitives). Evidence: unit test
-     `parses_accept_encodings` and 30 integration checks added in
-     `prototype/tests/test_finito.py` (139 checks total).
+     `parses_accept_encodings` and 30 integration checks added in that round
+     (173 checks in the current suite).
 10. **TLS / HTTPS and HTTP/2 — out of scope by decision (2026-12-21).**
     - Owner decision: Finito stays **FFI-free plain HTTP**; TLS and the
       HTTP/2/HTTP/3 support that depends on it will not be implemented.
@@ -268,8 +280,13 @@ server. Status of every item is currently **open** unless noted.
       a trusted network) when HTTPS is required. The plain-HTTP rows in
       `PERFORMANCE.md` are the complete scope.
 11. **IPv6, multiple bind addresses, Unix sockets, virtual hosts.**
-    - A single `TcpListener` on one address and one root is a hard ceiling for
-      multi-site and local-socket deployments.
+    - Multiple listening addresses: ✅ **Closed (2026-12-21)** — repeatable
+      `bind` creates one nonblocking listener per address, each cloned into
+      every loop; two simultaneous IPv4 listeners are covered by the
+      integration suite.
+    - Still open: IPv6 literal end-to-end verification, Unix domain sockets and
+      virtual hosts (one root per process). A single root per listener-set is a
+      ceiling for multi-site deployments.
 12. **Differential tests in the suite.**
     - Adopt `bench/probe.py` expectations as regression checks (add the
       cross-server probe table to local verification when a reference server is
@@ -283,11 +300,18 @@ server. Status of every item is currently **open** unless noted.
     require HPACK and multiplexing state machines not present in Rattle's std.
 14. **Access control and abuse controls:** Basic auth, IP allow/deny, per-IP
     rate limiting, request size limits if methods ever expand.
-15. **Reload and zero-downtime config changes** (once a config file exists).
-16. **Packaging:** minimal runtime container image, systemd unit, release
-    artifacts and checksums, reproducible build instructions for the Rattle
-    toolchain.
-17. **Metrics/tracing** if not already delivered in P0.
+15. **Reload and zero-downtime config changes.** ✅ **Closed (2026-12-21).**
+    - `SIGHUP` reparses config/CLI, rejects immutable `bind`/`loops`/
+      `max_connections_per_loop` changes, opens new logs, atomically swaps
+      `Arc<RuntimeConfig>` and logs, increments reload counter and logs the
+      outcome. Invalid reloads retain the old config. Evidence:
+      `PASS SIGHUP reload`. Zero-downtime binary upgrades remain out of scope.
+16. **Packaging.** ⚠️ **Partial (2026-12-21).** Minimal `Dockerfile`, systemd
+    unit (`contrib/finito.service`), offline `release.sh` with `SHA256SUMS` and
+    `VERSION`, and `config/finito.conf.example` exist. No published container
+    image, distro package or reproducible Rattle toolchain build yet.
+17. **Metrics/tracing.** ✅ **Closed (2026-12-21).** Prometheus text counters
+    at `metrics_path`; tracing/histograms remain open.
 
 ### Explicitly out of scope (recommended)
 
@@ -313,5 +337,5 @@ FFI-free data path.
 | Performance (plain HTTP/1.1 keep-alive) | Event-driven epoll loops; see `PERFORMANCE.md` for the full updated tables | See `PERFORMANCE.md`: leads nginx at 1 KiB, c=16/100/1000, HEAD, Range, If-None-Match; 94% at 64 KiB, 78% at 1 MiB (only clear throughput gap), 100% at 8 MiB; operations gaps remain |
 | Performance (`Connection: close`) | Event-driven accept/write; 140,841 req/s (90% of nginx) | See `PERFORMANCE.md` |
 | Protocols beyond HTTP/1.1 | None by design: plain HTTP/1.1, FFI-free (TLS/HTTP2/3 out of scope, #10) | nginx/Caddy/lighttpd all have TLS; nginx/lighttpd HTTP/2; Caddy HTTP/3 |
-| Operations | Graceful SIGTERM/SIGINT/SIGHUP shutdown; stdout startup line, CLI args only | No config file, logs, reload, metrics, privilege drop, or packaging |
+| Operations | Good: config file + validated CLI, multiple bind listeners, access/error logs, Prometheus metrics, safe SIGHUP reload, graceful SIGTERM/SIGINT shutdown, sample config/Dockerfile/systemd/release script | Still missing built-in privilege drop, published image/packages, histograms/tracing; no zero-downtime binary upgrade |
 | Assurance | Unique: formal memory-safety verdict, no FFI | No reference has a machine-checked safety proof |

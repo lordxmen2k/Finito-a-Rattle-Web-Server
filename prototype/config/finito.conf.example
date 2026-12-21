@@ -1,0 +1,18 @@
+# Finito configuration (see prototype/README.md)
+# Lines are "key = value"; # starts a comment. Unknown or duplicate keys fail startup.
+root = "/srv/site"
+# Repeat bind lines for multiple addresses, e.g. IPv6 [::1]:8080
+bind = "127.0.0.1:8080"
+# loops = 4                       # 1..8, default min(available_parallelism, 8)
+# max_connections_per_loop = 4096 # 16..4096
+# read_timeout_ms = 10000         # 100..600000
+# write_timeout_ms = 30000        # 100..600000
+# keepalive_requests = 1000       # 1..1000000
+# max_head_bytes = 16384          # 1024..65536
+# max_target_bytes = 8192         # 256..16384
+# index_file = "index.html"
+# access_log = ""                 # path, "-" for stdout, empty disables
+# error_log = ""                  # path, "-" for stderr, empty uses stderr
+# log_format = combined           # combined | common
+# metrics_path = ""               # empty disables; "/metrics" enables
+# server_header = true
