@@ -147,8 +147,9 @@ Not covered by the verdict, and out of scope for this prototype:
   header/body hashing), timing side channels, TLS/HTTPS, HTTP/2 or HTTP/3,
   compression, caching proxy behaviour, logging, configuration, privilege
   dropping, daemonisation, IPv6 dual-stack, and production hardening in
-  general. TLS is not implemented because Rattle's standard library exposes no
-  crypto/TLS primitives; see gap #10 in `CAPABILITIES.md`.
+  general. TLS/HTTP2/3 are out of scope by owner decision (Finito stays
+  FFI-free plain HTTP); Rattle's standard library exposes no crypto/TLS
+  primitives. See gap #10 in `CAPABILITIES.md`.
 - The benchmark numbers are loopback prototype measurements on one WSL2 host,
   not production claims; see the limitations in `PERFORMANCE.md`.
 
@@ -236,9 +237,10 @@ CPU/RSS samples and caveats: [`PERFORMANCE.md`](PERFORMANCE.md); raw logs in
   nginx 281,765; the same ~89k ceiling appears with `wrk -t1` while
   `wrk -t4` reaches 490,690 on the same binary, so that row reflects
   single-client-thread wakeup behaviour (Finito's server runs at ~1 core), not
-  server capacity. TLS/HTTP/2/HTTP/3 rows do not exist because Finito is plain
-  HTTP/1.1: Rattle's std has no crypto/TLS primitives. Results are loopback
-  prototype measurements, not production claims.
+  server capacity. TLS/HTTP/2/HTTP/3 rows do not exist by design: Finito stays
+  FFI-free plain HTTP/1.1 (owner decision; Rattle's std has no crypto/TLS
+  primitives). Results are loopback prototype measurements, not production
+  claims.
 
 ## Capabilities and gaps
 
@@ -253,8 +255,9 @@ security and integrations, with observed probe results
   metrics.
 - **P1:** `If-Match` / `If-Unmodified-Since` / `If-Range` / multi-range
   correctness, directory redirect/listing/error pages, configurable MIME and
-  cache headers, compression, TLS strategy (blocked: Rattle std has no crypto/
-  TLS primitives; see `CAPABILITIES.md` #10), IPv6/Unix sockets/virtual hosts.
+  cache headers, compression, IPv6/Unix sockets/virtual hosts. TLS/HTTP2/3 are
+  out of scope by decision: Finito stays FFI-free plain HTTP (see
+  `CAPABILITIES.md` #10).
 - **Out of scope (recommended):** reverse proxy, FastCGI/CGI, WebDAV, SSI and
   automatic ACME; keeping these out protects the small proved codebase.
 

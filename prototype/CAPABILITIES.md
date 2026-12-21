@@ -239,23 +239,19 @@ server. Status of every item is currently **open** unless noted.
    - Start with precompressed `.gz` sidecars (no runtime dependency), then
      dynamic gzip; zstd/brotli later. Enable per content type.
    - *Why:* all three references compress; static assets are the main use case.
-10. **TLS decision.** ⚠️ **Blocked on a product/strategy choice; not
-    implemented.**
-    - Checked the entire Rattle standard library
-      (`library/std/src` and `library/third_party/rust/std/src`): there are no
-      SHA-256/HMAC/HKDF, AEAD (AES-GCM/ChaCha20-Poly1305), X25519/ECDSA, X.509
-      or TLS primitives, and no TLS module. The FFI-free verdict rules out
-      linking OpenSSL/mbedTLS/BoringSSL in the data path.
-    - Writing TLS 1.3 and its asymmetric/AEAD primitives from scratch in this
-      prototype would ship unaudited, unvalidated cryptography under a
-      "verified" banner; that is a worse security outcome than speaking plain
-      HTTP and saying so. It is therefore not implemented.
-    - Remaining options for an owner decision: (a) keep Finito FFI-free and
-      plain-HTTP only, (b) add an explicit FFI TLS backend and restate what the
-      Rattle verdict covers (TLS stack excluded), or (c) adopt a vetted
-      pure-language crypto library if Rattle ever exposes one.
-    - *Why:* HTTPS is mandatory for any real origin; this gates browser-facing
-      HTTP/2 and HTTP/3 compatibility.
+10. **TLS / HTTPS and HTTP/2 — out of scope by decision (2026-12-21).**
+    - Owner decision: Finito stays **FFI-free plain HTTP**; TLS and the
+      HTTP/2/HTTP/3 support that depends on it will not be implemented.
+    - Basis: checked the entire Rattle standard library (`library/std/src` and
+      `library/third_party/rust/std/src`): there are no SHA-256/HMAC/HKDF, AEAD
+      (AES-GCM/ChaCha20-Poly1305), X25519/ECDSA, X.509 or TLS primitives, and
+      no TLS module. The FFI-free verdict rules out linking OpenSSL/mbedTLS/
+      BoringSSL in the data path. Writing TLS 1.3 and its primitives from
+      scratch would ship unaudited cryptography under a "verified" banner.
+    - Consequence: HTTPS, ALPN, browser-facing HTTP/2/HTTP/3 and automatic ACME
+      remain gaps; deploy Finito behind a TLS-terminating front (or keep it on
+      a trusted network) when HTTPS is required. The plain-HTTP rows in
+      `PERFORMANCE.md` are the complete scope.
 11. **IPv6, multiple bind addresses, Unix sockets, virtual hosts.**
     - A single `TcpListener` on one address and one root is a hard ceiling for
       multi-site and local-socket deployments.
@@ -267,11 +263,9 @@ server. Status of every item is currently **open** unless noted.
 
 ### P2 — beyond the static-origin core
 
-13. **HTTP/2 and HTTP/3** (after TLS; HPACK/QPACK and ALPN are substantial).
-    Not implemented: HTTP/2 over cleartext (h2c) would require an HPACK
-    implementation and a per-connection multiplexing state machine not present
-    in Rattle's std, and browser-facing HTTP/2 still depends on the TLS
-    decision in #10.
+13. **HTTP/2 and HTTP/3** — out of scope by the 2026-12-21 decision in #10
+    (Finito stays FFI-free plain HTTP/1.1). Cleartext h2c would additionally
+    require HPACK and multiplexing state machines not present in Rattle's std.
 14. **Access control and abuse controls:** Basic auth, IP allow/deny, per-IP
     rate limiting, request size limits if methods ever expand.
 15. **Reload and zero-downtime config changes** (once a config file exists).
@@ -285,6 +279,8 @@ server. Status of every item is currently **open** unless noted.
 These appear in the matrix to show the distance from general-purpose servers,
 but a static-origin server does not need them. Confirm before investing:
 
+- TLS/HTTPS, HTTP/2 and HTTP/3 — decided out of scope 2026-12-21 (#10); Finito
+  stays FFI-free plain HTTP/1.1.
 - Reverse proxy, FastCGI/uWSGI/SCGI, CGI, WebDAV, SSI/templates, WebSocket
   proxying, third-party module API, automatic ACME issuance, multi-tenant
   admin API.
@@ -301,6 +297,6 @@ FFI-free data path.
 | Path safety | Strongest: ASCII-only, symlink deny, traversal 400 | Stricter than all; less flexible than nginx's configurable symlink policy |
 | Performance (plain HTTP/1.1 keep-alive) | See `PERFORMANCE.md`: 104% of nginx at 1 KiB (c=100), 82–96% across 64 KiB–8 MiB, ahead of lighttpd/Caddy on those size rows; lowest RSS except lighttpd | Remaining gaps: c=1000 concurrency (74% of nginx, p99 622 ms) and single-threaded-client ceiling (~89k with ab/`wrk -t1`) |
 | Performance (`Connection: close`) | 83% of nginx (worker reuse removed thread create/join per connection); ahead of lighttpd and Caddy | Still behind nginx's event loop |
-| Protocols beyond HTTP/1.1 | None: no TLS/HTTP/2/HTTP/3 | nginx/Caddy/lighttpd all have TLS; nginx/lighttpd HTTP/2; Caddy HTTP/3 |
+| Protocols beyond HTTP/1.1 | None by design: plain HTTP/1.1, FFI-free (TLS/HTTP2/3 out of scope, #10) | nginx/Caddy/lighttpd all have TLS; nginx/lighttpd HTTP/2; Caddy HTTP/3 |
 | Operations | Graceful SIGTERM/SIGINT/SIGHUP shutdown; stdout startup line, CLI args only | No config file, logs, reload, metrics, privilege drop, or packaging |
 | Assurance | Unique: formal memory-safety verdict, no FFI | No reference has a machine-checked safety proof |

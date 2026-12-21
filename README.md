@@ -56,9 +56,10 @@ at or slightly above nginx at 1 KiB (416,990 vs 399,432 req/s, 104%) and within
 `Connection: close` at 1 KiB is 127,217 req/s (83% of nginx, up from 18%), with
 ~2–4× less RSS than nginx on keep-alive rows. Remaining gaps: c=1000
 concurrency (294k vs 398k req/s, p99 622 ms vs 5.2 ms; thread-per-connection vs
-epoll), a ~89k single-threaded-client ceiling visible under `ab`/`wrk -t1`
-(`wrk -t4` reaches 491k), and no TLS/HTTP2/3 because Rattle's std has no
-crypto/TLS primitives. See [`prototype/PERFORMANCE.md`](prototype/PERFORMANCE.md)
+epoll) and a ~89k single-threaded-client ceiling visible under `ab`/`wrk -t1`
+(`wrk -t4` reaches 491k). TLS/HTTP2/3 are out of scope by owner decision:
+Finito stays FFI-free plain HTTP (Rattle's std has no crypto/TLS primitives).
+See [`prototype/PERFORMANCE.md`](prototype/PERFORMANCE.md)
 for method and caveats, and the gap list in
 [`prototype/CAPABILITIES.md`](prototype/CAPABILITIES.md).
 

@@ -22,8 +22,8 @@ roughly 2–4× less RSS than nginx (5.6 vs 21.0 MB at 1 KiB; 6.7 vs 21.9 MB at
 concurrency (294k vs 398k req/s, p99 622 ms vs 5.2 ms, 51.3 vs 22.3 MB —
 thread-per-connection versus epoll), a ~89k single-threaded-client ceiling
 visible in the `ab` HTTP/1.0 row and in `wrk -t1` (while `wrk -t4` reaches
-491k), and TLS/HTTP/2, which remain unimplemented because Rattle's standard
-library has no crypto or TLS primitives.
+491k), and TLS/HTTP/2, which are out of scope by owner decision: Finito stays
+FFI-free plain HTTP because Rattle's std has no crypto or TLS primitives.
 
 ## Method
 
@@ -234,12 +234,12 @@ throughput figures.
   c=1 and on the Python-client HEAD row; Caddy is last on most rows with the
   highest RSS (55–102 MB) and CPU. Finito keeps the lowest RSS of the four at
   every keep-alive file-size row except lighttpd.
-- **Not measured / not implemented**: TLS, HTTP/2 and HTTP/3 (Finito speaks
-  plain HTTP/1.1; Rattle's std has no crypto/TLS primitives — see
-  `CAPABILITIES.md` #10), compression, cold-cache/disk-bound serving, and
-  multi-host network tests. All numbers here are loopback, warm-file,
-  single-container measurements on WSL2; treat them as relative CPU/protocol
-  comparisons, not production capacity numbers.
+- **Not measured / not implemented**: TLS, HTTP/2 and HTTP/3 (out of scope by
+  the 2026-12-21 decision: Finito stays FFI-free plain HTTP/1.1; Rattle's std
+  has no crypto/TLS primitives — see `CAPABILITIES.md` #10), compression,
+  cold-cache/disk-bound serving, and multi-host network tests. All numbers
+  here are loopback, warm-file, single-container measurements on WSL2; treat
+  them as relative CPU/protocol comparisons, not production capacity numbers.
 
 ## Limitations (read before quoting these numbers)
 
@@ -256,10 +256,10 @@ throughput figures.
   use single-threaded `ab` (also client-limited). They are not directly
   comparable to the `wrk` request rates.
 - No TLS, HTTP/2, HTTP/3 or compression rows: Finito does not implement them.
-  Rattle's standard library exposes no crypto/TLS primitives, so TLS was not
-  attempted in this FFI-free prototype; see `CAPABILITIES.md` gap #10 for the
-  strategy decision. HTTP/2 over cleartext would need HPACK and multiplexing
-  logic not present in the std library; browser-facing HTTP/2 needs TLS anyway.
+  The owner decided on 2026-12-21 that Finito stays FFI-free plain HTTP;
+  Rattle's standard library exposes no crypto/TLS primitives (`CAPABILITIES.md`
+  #10). HTTP/2 over cleartext would need HPACK and multiplexing logic not
+  present in the std library; browser-facing HTTP/2 needs TLS anyway.
 - Pinned versions (nginx 1.24.0 Ubuntu, Caddy 2.11.9, lighttpd 1.4.74) with
   minimal configs. Different builds, tuning, kernels, or hardware can change
   the ranking; nginx upstream releases after 1.24 may perform differently.
@@ -273,25 +273,23 @@ throughput figures.
 
 The first four items from the previous revision are implemented and
 re-measured above (bounded pool/graceful shutdown, `sendfile` + `writev`,
-multiple accept threads, reused buffers). Remaining levers, in rough order of
-expected impact and tied to the gaps in `CAPABILITIES.md`:
+multiple accept threads, reused buffers). TLS and HTTP/2 are out of scope by
+the 2026-12-21 decision (`CAPABILITIES.md` #10: FFI-free plain HTTP). Remaining
+levers, in rough order of expected impact and tied to the gaps in
+`CAPABILITIES.md`:
 
-1. **TLS and HTTP/2 support** — prerequisites before any comparison against
-   nginx/Caddy TLS deployments. Blocked on the platform/strategy decision in
-   `CAPABILITIES.md` #10: Rattle's standard library has no crypto/TLS
-   primitives, and rolling unaudited TLS crypto was deliberately not done.
-2. **Event-driven I/O or a non-blocking connection loop** — the c=1000 row
+1. **Event-driven I/O or a non-blocking connection loop** — the c=1000 row
    shows the cost of thread-per-active-connection (scheduling, stacks and
    per-worker buffers) versus nginx's epoll; it also governs memory at high
    concurrency. Rattle's safe std currently exposes blocking sockets only.
-3. **`SO_REUSEPORT` accept scaling** — Finito currently shares one listener
+2. **`SO_REUSEPORT` accept scaling** — Finito currently shares one listener
    across up to 4 accept threads via `TcpListener::try_clone`; the safe std
    does not expose `SO_REUSEPORT`, which would let each acceptor own a queue.
-4. **Compression and precompressed sidecars** — changes bytes on the wire and
+3. **Compression and precompressed sidecars** — changes bytes on the wire and
    real-world throughput; the std library has no deflate/brotli/zstd primitives.
-5. **Configuration, logging, metrics and packaging** — needed for a deployable
+4. **Configuration, logging, metrics and packaging** — needed for a deployable
    origin and for measuring production behaviour rather than defaults.
-6. **Cold-cache and bare-metal multi-host benchmarks** — to replace the
+5. **Cold-cache and bare-metal multi-host benchmarks** — to replace the
    loopback/WSL2 methodology limits with disk- and network-bound measurements.
 
 Each change should be re-measured with the same harness (`bash prototype/bench/run_bench.sh`
