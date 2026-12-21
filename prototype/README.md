@@ -405,9 +405,10 @@ CPU/RSS samples and caveats: [`PERFORMANCE.md`](PERFORMANCE.md); raw logs in
   253,335 vs nginx 257,266 (lighttpd 283,959; client-limited and noisy across
   runs); HTTP/1.0 via multi-threaded `load_client.c`: 368,732 vs 315,768
   (117%). Cold-cache GET (`posix_fadvise`, 11 iterations, best-effort guest
-  page cache): lowest TTFB (0.07 ms for 1 MiB, 0.11 ms for 8 MiB) but highest
-  median total on both this round (0.79 ms vs lighttpd 0.65 on 1 MiB; 5.39 ms
-  vs Caddy 4.85 on 8 MiB). Precompressed `.br`/`.gz` sidecars are implemented
+  page cache): lowest TTFB (0.07 ms for 1 MiB, 0.11 ms for 8 MiB) but slower
+  median total than nginx and lighttpd on 1 MiB (0.79 ms vs lighttpd 0.65,
+  nginx 0.73; Caddy 1.23) and the slowest 8 MiB total (5.39 ms vs Caddy 4.85,
+  lighttpd 4.90, nginx 4.97). Precompressed `.br`/`.gz` sidecars are implemented
   and tested but have no benchmark row (clients send no `Accept-Encoding`).
   TLS/HTTP/2/HTTP/3 rows do not exist by design: Finito stays FFI-free plain
   HTTP/1.1 (owner decision; Rattle's std has no crypto/TLS primitives). Results

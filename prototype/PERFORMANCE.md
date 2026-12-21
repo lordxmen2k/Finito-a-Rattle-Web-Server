@@ -27,9 +27,10 @@ c=1000). Single-threaded `ab` is client-limited and noisy this round: Finito
 253,335 vs nginx 257,266 (~98%), lighttpd 283,959. Finito is ahead of lighttpd
 and Caddy on the throughput rows except c=1 (lighttpd 31,121) and the noisy
 `ab` median. Cold-cache GET latency via `posix_fadvise`: Finito has the lowest
-TTFB (0.07/0.11 ms for 1m/8m) but the slowest median total on both files this
-round (0.79 ms vs lighttpd 0.65 on 1m; 5.39 ms vs Caddy 4.85 on 8m), and this
-is a guest page-cache probe, not disk I/O. TLS/HTTP/2/HTTP/3 remain out of
+TTFB (0.07/0.11 ms for 1m/8m) but slower total median than nginx and lighttpd
+on 1 MiB (0.79 ms vs lighttpd 0.65, nginx 0.73; Caddy 1.23) and the slowest
+8 MiB total (5.39 ms vs Caddy 4.85, lighttpd 4.90, nginx 4.97), and this is a
+guest page-cache probe, not disk I/O. TLS/HTTP/2/HTTP/3 remain out of
 scope by owner decision: Finito stays FFI-free plain HTTP because Rattle's std
 has no crypto or TLS primitives.
 
@@ -252,9 +253,10 @@ only rather than a server ceiling. Caddy sits at 95k.
 Each iteration opens a fresh connection (`Connection: close`), verifies status
 200 and the exact body size, and needs a new accept and response. Finito has
 the lowest TTFB on both files (0.07/0.11 ms vs nginx 0.36/0.52, lighttpd
-0.30/0.51, Caddy 0.35/0.59), but the highest median total on both this round:
-0.79 ms vs lighttpd 0.65 on 1 MiB (nginx 0.73, Caddy 1.23), and 5.39 ms vs
-Caddy 4.85 on 8 MiB (lighttpd 4.90, nginx 4.97). Total times near memory-copy
+0.30/0.51, Caddy 0.35/0.59), but a slower median total than nginx and lighttpd
+on 1 MiB (0.79 ms vs lighttpd 0.65, nginx 0.73; Caddy 1.23) and the slowest
+8 MiB median total (5.39 ms vs Caddy 4.85, lighttpd 4.90, nginx 4.97). Total
+times near memory-copy
 speed (8 MiB in ~4.9–5.4 ms, ~1.6–1.7 GB/s) mean the eviction is not producing
 disk-bound reads; see Limitations.
 
@@ -294,14 +296,15 @@ disk-bound reads; see Limitations.
   (140,312 vs 137,472) with p99 1.43 ms vs 37.08 ms (nginx had 52 wrk timeouts,
   Finito none).
 - **Cold-cache probe**: Finito has the lowest TTFB on both files (0.07/0.11 ms
-  vs nginx 0.36/0.52, lighttpd 0.30/0.51, Caddy 0.35/0.59), but the highest
-  median total on both this round (0.79 ms vs lighttpd 0.65 on 1 MiB; 5.39 ms
-  vs Caddy 4.85 on 8 MiB) and a p95 of 6.34 vs nginx 5.50 ms on 8 MiB. All
+  vs nginx 0.36/0.52, lighttpd 0.30/0.51, Caddy 0.35/0.59), but slower median
+  total than nginx and lighttpd on 1 MiB (0.79 vs lighttpd 0.65, nginx 0.73;
+  Caddy 1.23) and the slowest 8 MiB total (5.39 vs Caddy 4.85, lighttpd 4.90,
+  nginx 4.97), with a p95 of 6.34 vs nginx 5.50 ms on 8 MiB. All
   11/11 iterations returned 200 with exact sizes.
 - **Across all rows**, lighttpd stays single-core (~1 core) and wins c=1, the
   highest `ab` median and the 1 MiB cold total; Caddy is last on most rows with
   the highest RSS (54–102 MB) and CPU, but has the lowest 8 MiB cold total.
-  Finito keeps RSS far below nginx on every keep-alive row (1.7–10.7 vs
+  Finito keeps RSS lower than nginx on every keep-alive row (1.7–10.7 vs
   20.8–21.9 MB at c=100; 20.9 vs 21.7 MB at c=1000), while lighttpd is
   smallest on most non-1-KiB rows (3.2–6.6 MB).
 - **Not measured / not implemented**: TLS, HTTP/2 and HTTP/3 (out of scope by
@@ -389,7 +392,8 @@ expected impact:
    best-effort `posix_fadvise` probe with a root `drop_caches` or cold-volume
    test on bare-metal Linux, and run a second host across a real NIC to
    measure network-bound behaviour. The cold-total result (fastest TTFB but
-   slowest total this round) is also worth re-checking on a quieter host.
+   slower total median than nginx/lighttpd on 1 MiB and slowest on 8 MiB) is
+   also worth re-checking on a quieter host.
 5. **`SO_REUSEPORT` per-loop listeners (optional).** Rattle std exposes
    `setsockopt_reuseport`, but the shared listener with `EPOLLEXCLUSIVE`
    already leads nginx at c=100 and c=1000; only worth testing if higher core

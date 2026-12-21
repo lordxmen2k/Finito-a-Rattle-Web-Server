@@ -83,7 +83,8 @@ vs 407,870; p99 4.86 ms vs 4.85 ms), HEAD 1m (415,213 vs 389,742), Range
 rows (1.7–10.7 MB vs nginx 20.8–21.9 MB at c=100; 20.9 vs 21.7 MB at c=1000).
 Remaining keep-alive gaps: 64 KiB (92%) and 1 MiB (90%); cold-cache GET via
 `posix_fadvise` is a best-effort guest page-cache probe (lowest TTFB, but
-slowest total median this round). TLS/HTTP2/3 are out of scope by owner
+slower total median than nginx and lighttpd on 1 MiB and slowest on 8 MiB).
+TLS/HTTP2/3 are out of scope by owner
 decision: Finito stays FFI-free plain HTTP (Rattle's std has no crypto/TLS
 primitives). See
 [`prototype/PERFORMANCE.md`](prototype/PERFORMANCE.md) for method, limitations
