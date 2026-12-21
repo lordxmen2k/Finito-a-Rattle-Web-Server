@@ -1,0 +1,150 @@
+== bazel query ==
+Loading: 0 packages loaded
+//prototype/finito:finito
+//prototype/finito:finito.dev
+//prototype/finito:finito.tests
+//prototype/finito:finito.tests.dev
+//prototype/finito:finito_files
+//prototype/finito_core:finito_core
+//prototype/finito_core:finito_core.dev
+//prototype/finito_core:finito_core.tests
+//prototype/finito_core:finito_core.tests.dev
+//prototype/finito_core:finito_core_files
+//prototype/finito_core:finito_core_test
+//prototype/finito_core:finito_core_test_harness
+//prototype/finito_core:finito_core_test_harness.dev
+//prototype/finito_core:finito_core_test_harness.tests
+//prototype/finito_core:finito_core_test_harness.tests.dev
+//prototype/finito_core:finito_core_test_harness_files
+//prototype/finito_core:finito_core_test_io_harness
+//prototype/finito_core:finito_core_test_io_harness.dev
+//prototype/finito_core:finito_core_test_io_harness.tests
+//prototype/finito_core:finito_core_test_io_harness.tests.dev
+//prototype/finito_core:finito_core_test_io_harness_files
+== build core library (proved) ==
+Computing main repo mapping: 
+Loading: 
+Loading: 0 packages loaded
+Analyzing: target //prototype/finito_core:finito_core (0 packages loaded, 0 targets configured)
+Analyzing: target //prototype/finito_core:finito_core (0 packages loaded, 0 targets configured)
+
+INFO: Analyzed target //prototype/finito_core:finito_core (0 packages loaded, 1 target configured).
+INFO: Found 1 target...
+Target //prototype/finito_core:finito_core up-to-date:
+  bazel-bin/library/core/core.rtb
+  bazel-bin/library/os/os.rtb
+  bazel-bin/library/access/access.rtb
+  bazel-bin/library/global/global.rtb
+  bazel-bin/library/alloc/alloc.rtb
+  bazel-bin/library/heap/heap.rtb
+  bazel-bin/library/std/std.rtb
+  bazel-bin/prototype/finito_core/finito_core.rtb
+  bazel-bin/library/core/core.rts
+  bazel-bin/library/os/os.rts
+  bazel-bin/library/access/access.rts
+  bazel-bin/library/global/global.rts
+  bazel-bin/library/alloc/alloc.rts
+  bazel-bin/library/heap/heap.rts
+  bazel-bin/library/std/std.rts
+  bazel-bin/prototype/finito_core/finito_core.rts
+  bazel-bin/library/core/core.rtg
+  bazel-bin/library/os/os.rtg
+  bazel-bin/library/access/access.rtg
+  bazel-bin/library/global/global.rtg
+  bazel-bin/library/alloc/alloc.rtg
+  bazel-bin/library/heap/heap.rtg
+  bazel-bin/library/std/std.rtg
+  bazel-bin/prototype/finito_core/finito_core.rtg
+  bazel-bin/library/core/core.rto
+  bazel-bin/library/os/os.rto
+  bazel-bin/library/access/access.rto
+  bazel-bin/library/global/global.rto
+  bazel-bin/library/alloc/alloc.rto
+  bazel-bin/library/heap/heap.rto
+  bazel-bin/library/std/std.rto
+  bazel-bin/prototype/finito_core/finito_core.rto
+  bazel-bin/prototype/finito_core/finito_core.rti
+  bazel-bin/prototype/finito_core/finito_core.rtc
+  bazel-bin/library/core/core.tests.theorem
+  bazel-bin/library/core/core.typing
+  bazel-bin/library/os/os.tests.theorem
+  bazel-bin/library/os/os.typing
+  bazel-bin/library/access/access.tests.theorem
+  bazel-bin/library/access/access.typing
+  bazel-bin/library/global/global.tests.theorem
+  bazel-bin/library/global/global.typing
+  bazel-bin/library/alloc/alloc.tests.theorem
+  bazel-bin/library/alloc/alloc.typing
+  bazel-bin/library/heap/heap.tests.theorem
+  bazel-bin/library/heap/heap.typing
+  bazel-bin/library/std/std.tests.theorem
+  bazel-bin/library/std/std.typing
+  bazel-bin/prototype/finito_core/finito_core.tests.theorem
+  bazel-bin/prototype/finito_core/finito_core.typing
+INFO: Elapsed time: 0.158s, Critical Path: 0.00s
+INFO: 1 process: 21 action cache hit, 1 internal.
+INFO: Build completed successfully, 1 total action
+== build server binary (proved) ==
+Computing main repo mapping: 
+Loading: 
+Loading: 0 packages loaded
+Analyzing: target //prototype/finito:finito (0 packages loaded, 0 targets configured)
+Analyzing: target //prototype/finito:finito (0 packages loaded, 0 targets configured)
+
+INFO: Analyzed target //prototype/finito:finito (0 packages loaded, 3 targets configured).
+INFO: Found 1 target...
+Target //prototype/finito:finito up-to-date:
+  bazel-bin/prototype/finito/finito
+INFO: Elapsed time: 1.526s, Critical Path: 1.38s
+INFO: 4 processes: 8 action cache hit, 1 internal, 3 processwrapper-sandbox.
+INFO: Build completed successfully, 4 total actions
+== unit tests (proved) ==
+Computing main repo mapping: 
+Loading: 
+Loading: 0 packages loaded
+Analyzing: target //prototype/finito_core:finito_core_test (0 packages loaded, 0 targets configured)
+Analyzing: target //prototype/finito_core:finito_core_test (0 packages loaded, 0 targets configured)
+
+INFO: Analyzed target //prototype/finito_core:finito_core_test (0 packages loaded, 17 targets configured).
+INFO: Found 1 test target...
+Target //prototype/finito_core:finito_core_test up-to-date:
+  bazel-bin/prototype/finito_core/finito_core_test.sh
+INFO: Elapsed time: 0.169s, Critical Path: 0.00s
+INFO: 1 process: 21 action cache hit, 1 internal.
+INFO: Build completed successfully, 1 total action
+PASSED: //prototype/finito_core:finito_core_test (see /root/.cache/bazel/_bazel_root/c4d75bda6272e3ca9179d2fd48fd50ce/execroot/_main/bazel-out/k8-fastbuild/testlogs/prototype/finito_core/finito_core_test/test.log)
+INFO: From Testing //prototype/finito_core:finito_core_test
+==================== Test output for //prototype/finito_core:finito_core_test:
+ok      finito_core::tests::finds_the_head_end
+ok      finito_core::tests::normalizes_paths
+ok      finito_core::tests::refuses_traversal_and_bad_bytes
+ok      finito_core::tests::parses_request_heads
+ok      finito_core::tests::refuses_bad_requests
+ok      finito_core::tests::parses_ranges
+ok      finito_core::tests::matches_etags
+ok      finito_core::tests::maps_content_types
+ok      finito_core::tests::formats_and_parses_dates
+9 passed, 0 failed
+================================================================================
+//prototype/finito_core:finito_core_test                        (cached) PASSED in 0.0s
+
+Executed 0 out of 1 test: 1 test passes.
+== integration tests ==
+PASS basic 200 and headers
+PASS query string and content types
+PASS directory index and nested files
+PASS HEAD
+PASS If-None-Match 304
+PASS If-Modified-Since and precedence
+PASS ranges
+PASS 404 and symlink refusal
+PASS 405
+PASS malformed and hostile request shapes
+PASS header limit 431
+PASS keep-alive reuse
+PASS HTTP/1.0 keep-alive reuse
+PASS Connection: close
+PASS pipelined requests
+PASS 40 concurrent requests
+ALL 83 CHECKS PASSED
+VERIFY_EXIT=0

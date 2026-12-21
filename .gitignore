@@ -1,0 +1,6 @@
+# Local, broken clone of the Rattle source tree — not part of this project
+rattle-src/
+
+# OS junk
+Thumbs.db
+.DS_Store

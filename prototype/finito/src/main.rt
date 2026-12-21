@@ -1,0 +1,456 @@
+// Copyright 2026 Tico Internet LLC
+// SPDX-License-Identifier: Apache-2.0
+//
+// Finito: a verified, FFI-free HTTP/1.1 static-origin web server core.
+//
+// The data path uses only Rattle's own std (std::net, std::fs, std::io, std::thread).
+// No foreign function is called, so the crate's verdict is unconditional. The Rust dialect
+// supplies automatic memory-safety proofs; the logic here adds explicit request limits,
+// path containment checks and conservative HTTP/1.1 framing.
+
+#![dialect(Rust)]
+
+use std::env;
+use std::fs::{symlink_metadata, File};
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::net::{TcpListener, TcpStream};
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use finito_core::{
+    content_type, etag_matches, find_head_end, format_http_date, normalize_url_path, parse_head,
+    parse_http_date, parse_range, reason_phrase, Method, ParseError, RangeResult, Request,
+    MAX_HEAD_BYTES,
+};
+
+enum HeadRead {
+    Complete(usize),
+    Closed,
+    TooLarge,
+    Failed,
+}
+
+fn unix_from(time: SystemTime) -> u64 {
+    match time.duration_since(UNIX_EPOCH) {
+        Ok(duration) => duration.as_secs(),
+        Err(_) => 0,
+    }
+}
+
+fn now_unix() -> u64 {
+    unix_from(SystemTime::now())
+}
+
+fn push_header(head: &mut String, name: &str, value: &str) {
+    head.push_str(name);
+    head.push_str(": ");
+    head.push_str(value);
+    head.push_str("\r\n");
+}
+
+fn write_all(stream: &mut TcpStream, bytes: &[u8]) -> bool {
+    match stream.write_all(bytes) {
+        Ok(_) => true,
+        Err(_) => false,
+    }
+}
+
+fn status_of_parse_error(error: ParseError) -> u16 {
+    match error {
+        ParseError::BadRequest => 400,
+        ParseError::MethodNotAllowed => 405,
+        ParseError::UriTooLong => 414,
+        ParseError::VersionNotSupported => 505,
+    }
+}
+
+fn send_empty(stream: &mut TcpStream, status: u16, extra_headers: &str) {
+    let mut head = String::new();
+    head.push_str("HTTP/1.1 ");
+    let status_line = format!("{} {}\r\n", status, reason_phrase(status));
+    head.push_str(status_line.as_str());
+    push_header(&mut head, "Server", "Finito");
+    push_header(&mut head, "Content-Length", "0");
+    head.push_str(extra_headers);
+    push_header(&mut head, "Connection", "close");
+    head.push_str("\r\n");
+    let _ = write_all(stream, head.as_bytes());
+}
+
+fn read_head(stream: &mut TcpStream, buffer: &mut Vec<u8>) -> HeadRead {
+    loop {
+        match find_head_end(buffer.as_slice()) {
+            Some(end) => return HeadRead::Complete(end),
+            None => {}
+        }
+        if buffer.len() > MAX_HEAD_BYTES {
+            return HeadRead::TooLarge;
+        }
+        let mut chunk: [u8; 4096] = [0; 4096];
+        match stream.read(&mut chunk) {
+            Ok(0) => {
+                if buffer.len() == 0 {
+                    return HeadRead::Closed;
+                } else {
+                    return HeadRead::Failed;
+                }
+            }
+            Ok(count) => {
+                let mut i = 0;
+                while i < count {
+                    buffer.push(chunk[i]);
+                    i += 1;
+                }
+                if buffer.len() > MAX_HEAD_BYTES {
+                    return HeadRead::TooLarge;
+                }
+            }
+            Err(_) => return HeadRead::Failed,
+        }
+    }
+}
+
+/// Resolves a normalized relative path under `root` without following any symbolic link.
+/// The caller guarantees that `relative` is printable ASCII (normalize_url_path enforces it).
+/// Returns the final path or an HTTP status (403 for a link, 404 for anything missing).
+fn confined_path(root: &str, relative: &str) -> Result<String, u16> {
+    if relative.len() == 0 {
+        return Err(404);
+    }
+    let bytes = relative.as_bytes();
+    let mut path = String::new();
+    path.push_str(root);
+    let mut i = 0;
+    let mut is_dir = false;
+    while i < bytes.len() {
+        let mut j = i;
+        while j < bytes.len() && bytes[j] != b'/' {
+            j += 1;
+        }
+        if j == i {
+            i += 1;
+            continue;
+        }
+        let segment = match relative.get(i..j) {
+            Some(text) => text,
+            None => return Err(404),
+        };
+        path.push('/');
+        path.push_str(segment);
+        match symlink_metadata(path.as_str()) {
+            Ok(metadata) => {
+                if metadata.is_symlink() {
+                    return Err(403);
+                }
+                if j == bytes.len() {
+                    is_dir = metadata.is_dir();
+                    if !is_dir && !metadata.is_file() {
+                        return Err(404);
+                    }
+                } else if !metadata.is_dir() {
+                    return Err(404);
+                }
+            }
+            Err(_) => return Err(404),
+        }
+        if j == bytes.len() {
+            break;
+        }
+        i = j + 1;
+    }
+    if is_dir {
+        path.push_str("/index.html");
+        match symlink_metadata(path.as_str()) {
+            Ok(metadata) => {
+                if metadata.is_symlink() {
+                    return Err(403);
+                }
+                if !metadata.is_file() {
+                    return Err(404);
+                }
+            }
+            Err(_) => return Err(404),
+        }
+    }
+    Ok(path)
+}
+
+/// Handles one parsed request. Returns true when the connection may be reused.
+fn respond(stream: &mut TcpStream, root: &str, request: &Request) -> bool {
+    let url = match normalize_url_path(request.target.as_str()) {
+        Ok(value) => value,
+        Err(_) => {
+            send_empty(stream, 400, "");
+            return false;
+        }
+    };
+
+    let mut relative = String::new();
+    if url.relative.len() == 0 || url.trailing_slash {
+        relative.push_str(url.relative.as_str());
+        if relative.len() > 0 {
+            relative.push('/');
+        }
+        relative.push_str("index.html");
+    } else {
+        relative.push_str(url.relative.as_str());
+    }
+
+    let path = match confined_path(root, relative.as_str()) {
+        Ok(value) => value,
+        Err(status) => {
+            send_empty(stream, status, "");
+            return false;
+        }
+    };
+    let mut file = match File::open(path.as_str()) {
+        Ok(value) => value,
+        Err(_) => {
+            send_empty(stream, 404, "");
+            return false;
+        }
+    };
+    let metadata = match file.metadata() {
+        Ok(value) => value,
+        Err(_) => {
+            send_empty(stream, 404, "");
+            return false;
+        }
+    };
+    if !metadata.is_file() {
+        send_empty(stream, 404, "");
+        return false;
+    }
+
+    let total = metadata.len();
+    let modified = match metadata.modified() {
+        Ok(value) => unix_from(value),
+        Err(_) => 0,
+    };
+    let etag = format!("\"{}-{}\"", total, modified);
+    let mime = content_type(path.as_str());
+    let date = format_http_date(now_unix());
+    let last_modified = format_http_date(modified);
+    let keep = request.keep_alive;
+
+    let mut inm_present = false;
+    let mut not_modified = false;
+    match &request.if_none_match {
+        Some(value) => {
+            inm_present = true;
+            if etag_matches(value.as_str(), etag.as_str()) {
+                not_modified = true;
+            }
+        }
+        None => {}
+    }
+    if !not_modified && !inm_present {
+        match &request.if_modified_since {
+            Some(value) => match parse_http_date(value.as_str()) {
+                Some(since) => {
+                    if modified <= since {
+                        not_modified = true;
+                    }
+                }
+                None => {}
+            },
+            None => {}
+        }
+    }
+
+    if not_modified {
+        let mut head = String::new();
+        head.push_str("HTTP/1.1 304 Not Modified\r\n");
+        push_header(&mut head, "Date", date.as_str());
+        push_header(&mut head, "Server", "Finito");
+        push_header(&mut head, "ETag", etag.as_str());
+        push_header(&mut head, "Last-Modified", last_modified.as_str());
+        push_header(&mut head, "Cache-Control", "public, max-age=60");
+        push_header(
+            &mut head,
+            "Connection",
+            if keep { "keep-alive" } else { "close" },
+        );
+        head.push_str("\r\n");
+        return write_all(stream, head.as_bytes());
+    }
+
+    let mut partial = false;
+    let mut start: u64 = 0;
+    let mut length: u64 = total;
+    let mut content_range = String::new();
+    match &request.range {
+        Some(value) => match parse_range(value.as_str(), total) {
+            RangeResult::Full => {}
+            RangeResult::Partial(first, last) => {
+                partial = true;
+                start = first;
+                length = last - first + 1;
+                content_range = format!("bytes {}-{}/{}", first, last, total);
+            }
+            RangeResult::Unsatisfiable => {
+                let header = content_range_line(total);
+                send_empty(stream, 416, header.as_str());
+                return false;
+            }
+        },
+        None => {}
+    }
+
+    let mut head = String::new();
+    if partial {
+        head.push_str("HTTP/1.1 206 Partial Content\r\n");
+    } else {
+        head.push_str("HTTP/1.1 200 OK\r\n");
+    }
+    push_header(&mut head, "Date", date.as_str());
+    push_header(&mut head, "Server", "Finito");
+    push_header(&mut head, "Content-Type", mime);
+    let length_line = format!("{}", length);
+    push_header(&mut head, "Content-Length", length_line.as_str());
+    push_header(&mut head, "Accept-Ranges", "bytes");
+    push_header(&mut head, "ETag", etag.as_str());
+    push_header(&mut head, "Last-Modified", last_modified.as_str());
+    push_header(&mut head, "Cache-Control", "public, max-age=60");
+    if partial {
+        push_header(&mut head, "Content-Range", content_range.as_str());
+    }
+    push_header(
+        &mut head,
+        "Connection",
+        if keep { "keep-alive" } else { "close" },
+    );
+    head.push_str("\r\n");
+    if !write_all(stream, head.as_bytes()) {
+        return false;
+    }
+
+    if request.method == Method::Head {
+        return true;
+    }
+
+    if start > 0 {
+        match file.seek(SeekFrom::Start(start)) {
+            Ok(_) => {}
+            Err(_) => return false,
+        }
+    }
+    let mut remaining = length;
+    let mut chunk: [u8; 65536] = [0; 65536];
+    while remaining > 0 {
+        let capacity: usize = if remaining > 65536 {
+            65536
+        } else {
+            remaining as usize
+        };
+        let count = match file.read(&mut chunk[..capacity]) {
+            Ok(0) => return false,
+            Ok(value) => value,
+            Err(_) => return false,
+        };
+        if count > capacity {
+            return false;
+        }
+        if !write_all(stream, &chunk[..count]) {
+            return false;
+        }
+        remaining -= count as u64;
+    }
+    true
+}
+
+fn content_range_line(total: u64) -> String {
+    format!("Content-Range: bytes */{}\r\n", total)
+}
+
+fn serve_connection(mut stream: TcpStream, root: String) {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
+    let _ = stream.set_nodelay(true);
+
+    let mut buffer: Vec<u8> = Vec::new();
+    let mut served: u32 = 0;
+    loop {
+        if served >= 1000 {
+            break;
+        }
+        let head_end = match read_head(&mut stream, &mut buffer) {
+            HeadRead::Complete(end) => end,
+            HeadRead::TooLarge => {
+                send_empty(&mut stream, 431, "");
+                break;
+            }
+            HeadRead::Closed => break,
+            HeadRead::Failed => break,
+        };
+        let parsed = {
+            let head = buffer.as_slice().split_at(head_end).0;
+            parse_head(head)
+        };
+        let mut leftover: Vec<u8> = Vec::new();
+        if buffer.len() > head_end {
+            let rest = buffer.as_slice().split_at(head_end).1;
+            let mut k = 0;
+            while k < rest.len() {
+                leftover.push(rest[k]);
+                k += 1;
+            }
+        }
+        buffer = leftover;
+        served += 1;
+
+        match parsed {
+            Err(error) => {
+                let status = status_of_parse_error(error);
+                if status == 405 {
+                    send_empty(&mut stream, status, "Allow: GET, HEAD\r\n");
+                } else {
+                    send_empty(&mut stream, status, "");
+                }
+                break;
+            }
+            Ok(request) => {
+                let keep = request.keep_alive;
+                let may_continue = respond(&mut stream, root.as_str(), &request);
+                if !may_continue || !keep {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+fn main() -> io::Result<()> {
+    let args: Vec<String> = env::args().collect();
+    let mut root = String::new();
+    let mut address = String::new();
+    if args.len() >= 2 {
+        root.push_str(args[1].as_str());
+    } else {
+        root.push_str(".");
+    }
+    if args.len() >= 3 {
+        address.push_str(args[2].as_str());
+    } else {
+        address.push_str("127.0.0.1:8080");
+    }
+    while root.len() > 1 && root.as_bytes()[root.len() - 1] == b'/' {
+        root.pop();
+    }
+
+    let listener = TcpListener::bind(address.as_str())?;
+    println!("Finito listening on {} serving {}", address, root);
+    loop {
+        match listener.accept() {
+            Ok((stream, _peer)) => {
+                let thread_root = root.clone();
+                thread::spawn_detached(move || {
+                    serve_connection(stream, thread_root);
+                });
+            }
+            Err(_) => {
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+}
