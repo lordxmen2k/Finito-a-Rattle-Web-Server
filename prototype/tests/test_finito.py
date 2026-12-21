@@ -684,6 +684,119 @@ def run_tests(binary):
                 multi_process.communicate(timeout=5)
             print("PASS CLI and config file")
 
+            log_root = os.path.join(base, "log_root")
+            os.makedirs(log_root, exist_ok=True)
+            with open(os.path.join(log_root, "index.html"), "wb") as handle:
+                handle.write(b"logged\n")
+            access_path = os.path.join(base, "access.log")
+            error_path = os.path.join(base, "error.log")
+            log_port = free_port()
+            log_cfg = os.path.join(base, "log.conf")
+            with open(log_cfg, "w", encoding="utf-8") as handle:
+                handle.write(
+                    f'root = "{log_root}"\n'
+                    f'bind = "127.0.0.1:{log_port}"\n'
+                    f'access_log = "{access_path}"\n'
+                    f'error_log = "{error_path}"\n'
+                    "log_format = combined\n"
+                )
+            log_process = start_server_args(
+                binary, ["--config", log_cfg], ports=[log_port]
+            )
+            try:
+                status, _, body = request(log_port, "/index.html")
+                check(
+                    status == 200 and body == b"logged\n",
+                    f"log server basic request status={status} body={body!r}",
+                )
+                raw_logged = (
+                    b"GET /index.html HTTP/1.1\r\n"
+                    b"Host: x\r\n"
+                    b"Referer: http://r/\r\n"
+                    b"User-Agent: ua-test\r\n"
+                    b"Connection: close\r\n\r\n"
+                )
+                client = Client(log_port)
+                client.sendall(raw_logged)
+                raw_status, _, raw_body = client.read_response()
+                client.close()
+                check(
+                    raw_status == 200 and raw_body == b"logged\n",
+                    f"log server raw request status={raw_status} body={raw_body!r}",
+                )
+                deadline = time.time() + 3.0
+                access_text = ""
+                while time.time() < deadline:
+                    if os.path.exists(access_path):
+                        with open(access_path, "r", encoding="utf-8") as handle:
+                            access_text = handle.read()
+                        if "ua-test" in access_text:
+                            break
+                    time.sleep(0.05)
+                check(
+                    '"GET /index.html HTTP/1.1" 200 7' in access_text
+                    and '"http://r/" "ua-test"' in access_text,
+                    f"access log combined: {access_text!r}",
+                )
+                with open(error_path, "r", encoding="utf-8") as handle:
+                    error_text = handle.read()
+                check(
+                    "info" in error_text and "listening" in error_text,
+                    f"error log startup: {error_text!r}",
+                )
+            finally:
+                log_process.terminate()
+                log_process.communicate(timeout=5)
+
+            common_access = os.path.join(base, "common_access.log")
+            common_port = free_port()
+            common_cfg = os.path.join(base, "common.conf")
+            with open(common_cfg, "w", encoding="utf-8") as handle:
+                handle.write(
+                    f'root = "{log_root}"\n'
+                    f'bind = "127.0.0.1:{common_port}"\n'
+                    f'access_log = "{common_access}"\n'
+                    "log_format = common\n"
+                )
+            common_process = start_server_args(
+                binary, ["--config", common_cfg], ports=[common_port]
+            )
+            try:
+                raw_common = (
+                    b"GET /index.html HTTP/1.1\r\n"
+                    b"Host: x\r\n"
+                    b"Referer: http://r/\r\n"
+                    b"User-Agent: ua-common\r\n"
+                    b"Connection: close\r\n\r\n"
+                )
+                client = Client(common_port)
+                client.sendall(raw_common)
+                common_status, _, common_body = client.read_response()
+                client.close()
+                check(
+                    common_status == 200 and common_body == b"logged\n",
+                    f"common log request status={common_status} body={common_body!r}",
+                )
+                deadline = time.time() + 3.0
+                common_text = ""
+                while time.time() < deadline:
+                    if os.path.exists(common_access):
+                        with open(common_access, "r", encoding="utf-8") as handle:
+                            common_text = handle.read()
+                        if "200 7" in common_text:
+                            break
+                    time.sleep(0.05)
+                check(
+                    '"GET /index.html HTTP/1.1" 200 7' in common_text
+                    and "ua-common" not in common_text
+                    and "http://r/" not in common_text,
+                    f"access log common: {common_text!r}",
+                )
+            finally:
+                common_process.terminate()
+                common_process.communicate(timeout=5)
+            print("PASS access and error logs")
+
             shutdown_port = free_port()
             shutdown_process = start_server(binary, root, shutdown_port)
             try:
@@ -708,7 +821,13 @@ def run_tests(binary):
                 check(leftover == b"", f"idle keep-alive connection closed: {leftover!r}")
                 client.close()
                 out, err = shutdown_process.communicate(timeout=5)
-                check(err == b"", f"shutdown stderr: {err!r}")
+                err_text = err.decode("utf-8", "replace")
+                check(
+                    "info" in err_text
+                    and "listening" in err_text
+                    and "shutting down" in err_text,
+                    f"shutdown error log on stderr: {err_text!r}",
+                )
                 print("PASS graceful shutdown on SIGTERM")
             finally:
                 if shutdown_process.poll() is None:

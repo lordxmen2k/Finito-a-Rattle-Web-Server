@@ -13,6 +13,8 @@
 
 #![dialect(Rust)]
 
+mod logging;
+
 use std::env;
 use std::fs::{metadata, read_to_string, symlink_metadata, File};
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
@@ -24,10 +26,11 @@ use std::os::linux::{
 use std::process;
 use std::signal::{Signal, Signals};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use logging::Logs;
 use finito_core::{
     content_type, etag_matches_bytes, find_head_end, normalize_url_path_limited,
     parse_accept_encoding, parse_cli, parse_config, parse_head_limited, parse_http_date,
@@ -71,6 +74,7 @@ enum Phase {
 
 struct Conn {
     stream: TcpStream,
+    remote: String,
     input: Vec<u8>,
     out: Vec<u8>,
     out_pos: usize,
@@ -84,9 +88,10 @@ struct Conn {
 }
 
 impl Conn {
-    fn new(stream: TcpStream, now: Instant) -> Conn {
+    fn new(stream: TcpStream, remote: String, now: Instant) -> Conn {
         Conn {
             stream,
+            remote,
             input: Vec::with_capacity(4096),
             out: Vec::with_capacity(512),
             out_pos: 0,
@@ -138,12 +143,15 @@ struct RuntimeConfig {
     max_connections_per_loop: usize,
     metrics_path: String,
     server_header: bool,
+    log_access: bool,
 }
 
 struct Shared {
     config: RwLock<RuntimeConfig>,
+    logs: Mutex<Logs>,
     shutdown: AtomicBool,
     outstanding: AtomicUsize,
+    started: Instant,
 }
 
 struct LoopState {
@@ -183,7 +191,11 @@ enum Progress {
 }
 
 enum Prepared {
-    Respond { keep: bool },
+    Respond {
+        keep: bool,
+        status: u16,
+        body_bytes: u64,
+    },
     Close,
 }
 
@@ -601,7 +613,11 @@ fn prepare_response(
         Ok(value) => value,
         Err(_) => {
             build_empty_response(&mut conn.out, 400, b"", config.server_header);
-            return Prepared::Respond { keep: false };
+            return Prepared::Respond {
+                keep: false,
+                status: 400,
+                body_bytes: 0,
+            };
         }
     };
 
@@ -625,7 +641,11 @@ fn prepare_response(
         Ok(_) => {}
         Err(status) => {
             build_empty_response(&mut conn.out, status, b"", config.server_header);
-            return Prepared::Respond { keep: false };
+            return Prepared::Respond {
+                keep: false,
+                status,
+                body_bytes: 0,
+            };
         }
     }
     let mut selected: u8 = 0;
@@ -669,12 +689,20 @@ fn prepare_response(
                     Ok(value) => value,
                     Err(_) => {
                         build_empty_response(&mut conn.out, 404, b"", config.server_header);
-                        return Prepared::Respond { keep: false };
+                        return Prepared::Respond {
+                            keep: false,
+                            status: 404,
+                            body_bytes: 0,
+                        };
                     }
                 }
             } else {
                 build_empty_response(&mut conn.out, 404, b"", config.server_header);
-                return Prepared::Respond { keep: false };
+                return Prepared::Respond {
+                    keep: false,
+                    status: 404,
+                    body_bytes: 0,
+                };
             }
         }
     };
@@ -682,12 +710,20 @@ fn prepare_response(
         Ok(value) => value,
         Err(_) => {
             build_empty_response(&mut conn.out, 404, b"", config.server_header);
-            return Prepared::Respond { keep: false };
+            return Prepared::Respond {
+                keep: false,
+                status: 404,
+                body_bytes: 0,
+            };
         }
     };
     if !metadata.is_file() {
         build_empty_response(&mut conn.out, 404, b"", config.server_header);
-        return Prepared::Respond { keep: false };
+        return Prepared::Respond {
+            keep: false,
+            status: 404,
+            body_bytes: 0,
+        };
     }
 
     let total = metadata.len();
@@ -753,7 +789,11 @@ fn prepare_response(
         }
         push_header(&mut conn.out, b"Connection", connection_value);
         conn.out.extend_from_slice(b"\r\n");
-        return Prepared::Respond { keep };
+        return Prepared::Respond {
+            keep,
+            status: 304,
+            body_bytes: 0,
+        };
     }
 
     let mut partial = false;
@@ -773,12 +813,17 @@ fn prepare_response(
             }
             RangeResult::Unsatisfiable => {
                 build_416_response(&mut conn.out, total, config.server_header);
-                return Prepared::Respond { keep: false };
+                return Prepared::Respond {
+                    keep: false,
+                    status: 416,
+                    body_bytes: 0,
+                };
             }
         },
         None => {}
     }
 
+    let status: u16 = if partial { 206 } else { 200 };
     conn.out.clear();
     if partial {
         conn.out.extend_from_slice(b"HTTP/1.1 206 Partial Content\r\n");
@@ -809,11 +854,24 @@ fn prepare_response(
     push_header(&mut conn.out, b"Connection", connection_value);
     conn.out.extend_from_slice(b"\r\n");
 
+    let body_bytes: u64 = if request.method == Method::Head {
+        0
+    } else {
+        length
+    };
     if request.method == Method::Head {
-        return Prepared::Respond { keep };
+        return Prepared::Respond {
+            keep,
+            status,
+            body_bytes,
+        };
     }
     if length == 0 {
-        return Prepared::Respond { keep };
+        return Prepared::Respond {
+            keep,
+            status,
+            body_bytes,
+        };
     }
 
     if start > 0 {
@@ -841,11 +899,80 @@ fn prepare_response(
             }
             filled += count;
         }
-        Prepared::Respond { keep }
+        Prepared::Respond {
+            keep,
+            status,
+            body_bytes,
+        }
     } else {
         conn.file = Some(file);
         conn.file_remaining = length;
-        Prepared::Respond { keep }
+        Prepared::Respond {
+            keep,
+            status,
+            body_bytes,
+        }
+    }
+}
+
+fn method_name(method: Method) -> &'static str {
+    match method {
+        Method::Get => "GET",
+        Method::Head => "HEAD",
+    }
+}
+
+fn record_access(
+    shared: &Arc<Shared>,
+    conn: &Conn,
+    config: &RuntimeConfig,
+    request: Option<&Request>,
+    status: u16,
+    body_bytes: u64,
+) {
+    if !config.log_access {
+        return;
+    }
+    let mut logs = match shared.logs.lock() {
+        Ok(value) => value,
+        Err(_) => return,
+    };
+    let now = now_unix();
+    match request {
+        Some(req) => {
+            let referer_ref: Option<&str> = match &req.referer {
+                Some(value) => Some(value.as_str()),
+                None => None,
+            };
+            let ua_ref: Option<&str> = match &req.user_agent {
+                Some(value) => Some(value.as_str()),
+                None => None,
+            };
+            logs.write_access(
+                conn.remote.as_str(),
+                now,
+                method_name(req.method),
+                req.target.as_str(),
+                req.http_10,
+                status,
+                body_bytes,
+                referer_ref,
+                ua_ref,
+            );
+        }
+        None => {
+            logs.write_access(
+                conn.remote.as_str(),
+                now,
+                "-",
+                "-",
+                false,
+                status,
+                body_bytes,
+                None,
+                None,
+            );
+        }
     }
 }
 
@@ -870,6 +997,7 @@ fn process_input(
         if too_large {
             build_empty_response(&mut conn.out, 431, b"", cfg.server_header);
             conn.out_pos = 0;
+            record_access(shared, conn, &*cfg, None, 431, 0);
             match begin_writing(epfd, slot, conn, false) {
                 Progress::Blocked => return true,
                 _ => return false,
@@ -914,6 +1042,7 @@ fn process_input(
                     build_empty_response(&mut conn.out, status, b"", cfg.server_header);
                 }
                 conn.out_pos = 0;
+                record_access(shared, conn, &*cfg, None, status, 0);
                 match begin_writing(epfd, slot, conn, false) {
                     Progress::Blocked => return true,
                     _ => return false,
@@ -923,16 +1052,30 @@ fn process_input(
                 let prepared = prepare_response(&*cfg, &request, force_close, conn, scratch);
                 match prepared {
                     Prepared::Close => return false,
-                    Prepared::Respond { keep } => match begin_writing(epfd, slot, conn, keep) {
-                        Progress::Continue => {
-                            if conn.input.len() == 0 {
-                                return true;
+                    Prepared::Respond {
+                        keep,
+                        status,
+                        body_bytes,
+                    } => {
+                        record_access(
+                            shared,
+                            conn,
+                            &*cfg,
+                            Some(&request),
+                            status,
+                            body_bytes,
+                        );
+                        match begin_writing(epfd, slot, conn, keep) {
+                            Progress::Continue => {
+                                if conn.input.len() == 0 {
+                                    return true;
+                                }
+                                continue;
                             }
-                            continue;
+                            Progress::Blocked => return true,
+                            Progress::Close => return false,
                         }
-                        Progress::Blocked => return true,
-                        Progress::Close => return false,
-                    },
+                    }
                 }
             }
         }
@@ -1030,7 +1173,12 @@ fn handle_conn_event(
     }
 }
 
-fn add_connection(shared: &Arc<Shared>, state: &mut LoopState, stream: TcpStream) {
+fn add_connection(
+    shared: &Arc<Shared>,
+    state: &mut LoopState,
+    stream: TcpStream,
+    remote: String,
+) {
     if shared.shutdown.load(Ordering::Relaxed) {
         return;
     }
@@ -1069,7 +1217,7 @@ fn add_connection(shared: &Arc<Shared>, state: &mut LoopState, stream: TcpStream
         return;
     }
     let now = Instant::now();
-    state.conns[slot] = Some(Conn::new(stream, now));
+    state.conns[slot] = Some(Conn::new(stream, remote, now));
     state.active += 1;
     shared.outstanding.fetch_add(1, Ordering::Relaxed);
 }
@@ -1085,10 +1233,11 @@ fn accept_connections(shared: &Arc<Shared>, state: &mut LoopState, listener_inde
     while accepted < ACCEPT_BATCH_LIMIT {
         let result = state.listeners[listener_index].accept();
         match result {
-            Ok((stream, _peer)) => {
+            Ok((stream, peer)) => {
                 let _ = stream.set_nonblocking(true);
                 let _ = stream.set_nodelay(true);
-                add_connection(shared, state, stream);
+                let remote = format!("{}", peer);
+                add_connection(shared, state, stream, remote);
                 accepted += 1;
             }
             Err(error) => {
@@ -1325,6 +1474,13 @@ fn read_settings(args: &[String]) -> Result<Settings, String> {
     Ok(settings)
 }
 
+fn log_message(shared: &Arc<Shared>, level: &str, message: &str) {
+    match shared.logs.lock() {
+        Ok(mut logs) => logs.write_error(now_unix(), level, message),
+        Err(_) => {}
+    }
+}
+
 fn main() -> io::Result<()> {
     let raw_args: Vec<String> = env::args().collect();
     let cli = match parse_cli(raw_args.as_slice()) {
@@ -1357,36 +1513,17 @@ fn main() -> io::Result<()> {
     // Signals must be subscribed before the first thread starts: a new thread inherits
     // the parent's signal mask.
     let signals = Signals::new(&[Signal::Interrupt, Signal::Terminate, Signal::Hangup])?;
-    let mut listeners: Vec<TcpListener> = Vec::new();
-    let mut bind_index = 0;
-    while bind_index < settings.binds.len() {
-        let address = settings.binds[bind_index].as_str();
-        match TcpListener::bind(address) {
-            Ok(listener) => match listener.set_nonblocking(true) {
-                Ok(_) => listeners.push(listener),
-                Err(error) => {
-                    eprintln!("finito: cannot configure listener {}: {}", address, error);
-                    process::exit(2);
-                }
-            },
-            Err(error) => {
-                eprintln!("finito: cannot bind {}: {}", address, error);
-                process::exit(2);
-            }
+    let logs = match Logs::open(
+        settings.access_log.as_str(),
+        settings.error_log.as_str(),
+        settings.log_format,
+    ) {
+        Ok(value) => value,
+        Err(error) => {
+            eprintln!("finito: cannot open log file: {}", error);
+            process::exit(2);
         }
-        bind_index += 1;
-    }
-    let mut startup_index = 0;
-    while startup_index < settings.binds.len() {
-        println!(
-            "Finito {} listening on {} serving {}",
-            VERSION,
-            settings.binds[startup_index].as_str(),
-            settings.root.as_str()
-        );
-        startup_index += 1;
-    }
-
+    };
     let runtime = RuntimeConfig {
         root: settings.root.clone(),
         index_file: settings.index_file.clone(),
@@ -1398,12 +1535,50 @@ fn main() -> io::Result<()> {
         max_connections_per_loop: settings.max_connections_per_loop,
         metrics_path: settings.metrics_path.clone(),
         server_header: settings.server_header,
+        log_access: settings.access_log.len() > 0,
     };
     let shared = Arc::new(Shared {
         config: RwLock::new(runtime),
+        logs: Mutex::new(logs),
         shutdown: AtomicBool::new(false),
         outstanding: AtomicUsize::new(0),
+        started: Instant::now(),
     });
+
+    let mut listeners: Vec<TcpListener> = Vec::new();
+    let mut bind_index = 0;
+    while bind_index < settings.binds.len() {
+        let address = settings.binds[bind_index].as_str();
+        match TcpListener::bind(address) {
+            Ok(listener) => match listener.set_nonblocking(true) {
+                Ok(_) => listeners.push(listener),
+                Err(error) => {
+                    let message = format!("cannot configure listener {}: {}", address, error);
+                    log_message(&shared, "error", message.as_str());
+                    eprintln!("finito: {}", message.as_str());
+                    process::exit(2);
+                }
+            },
+            Err(error) => {
+                let message = format!("cannot bind {}: {}", address, error);
+                log_message(&shared, "error", message.as_str());
+                eprintln!("finito: {}", message.as_str());
+                process::exit(2);
+            }
+        }
+        bind_index += 1;
+    }
+    let mut startup_index = 0;
+    while startup_index < settings.binds.len() {
+        let message = format!(
+            "listening on {} serving {} (version {})",
+            settings.binds[startup_index].as_str(),
+            settings.root.as_str(),
+            VERSION
+        );
+        log_message(&shared, "info", message.as_str());
+        startup_index += 1;
+    }
 
     let mut index = 1;
     while index < settings.loops {
@@ -1439,6 +1614,7 @@ fn main() -> io::Result<()> {
         Err(_) => {}
     }
 
+    log_message(&shared, "info", "shutting down");
     shared.shutdown.store(true, Ordering::SeqCst);
 
     let mut waited: u32 = 0;

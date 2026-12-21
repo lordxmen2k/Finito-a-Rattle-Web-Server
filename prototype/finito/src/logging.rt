@@ -1,0 +1,204 @@
+// Copyright 2026 Tico Internet LLC
+// SPDX-License-Identifier: Apache-2.0
+//
+// Access and error log formatting and sinks. Log lines are built in one reusable
+// buffer, sanitised defensively so every record stays on one line, and written
+// under the caller's mutex. A failed file write disables that sink instead of
+// crashing the server loop.
+
+use std::fs::{File, OpenOptions};
+use std::io::{self, Write};
+
+use finito_core::{format_clf_date, format_iso8601_utc, LogFormat};
+
+pub enum LogSink {
+    Stdout,
+    Stderr,
+    File(File),
+    Failed,
+}
+
+pub struct Logs {
+    pub access: Option<LogSink>,
+    pub error: LogSink,
+    pub format: LogFormat,
+    pub line: String,
+}
+
+fn push_u64(out: &mut String, mut value: u64) {
+    if value == 0 {
+        out.push('0');
+        return;
+    }
+    let mut digits: [u8; 20] = [0; 20];
+    let mut count = 0;
+    while value > 0 {
+        digits[count] = b'0' + (value % 10) as u8;
+        value /= 10;
+        count += 1;
+    }
+    while count > 0 {
+        count -= 1;
+        out.push(digits[count] as char);
+    }
+}
+
+fn push_sanitized(out: &mut String, text: &str) {
+    let bytes = text.as_bytes();
+    let mut start = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        let byte = bytes[i];
+        let bad = byte < 0x20 || byte == 0x7f || byte == b'"';
+        if bad {
+            if i > start {
+                if let Some(piece) = text.get(start..i) {
+                    out.push_str(piece);
+                }
+            }
+            if byte == b'"' {
+                out.push('\'');
+            } else {
+                out.push('?');
+            }
+            start = i + 1;
+        }
+        i += 1;
+    }
+    if start < bytes.len() {
+        if let Some(piece) = text.get(start..bytes.len()) {
+            out.push_str(piece);
+        }
+    }
+}
+
+fn write_file_line(file: &mut File, line: &str) -> bool {
+    match file.write_all(line.as_bytes()) {
+        Ok(_) => {}
+        Err(_) => return false,
+    }
+    match file.write_all(b"\n") {
+        Ok(_) => true,
+        Err(_) => false,
+    }
+}
+
+fn try_emit(sink: &mut LogSink, line: &str) -> bool {
+    match sink {
+        LogSink::Stdout => {
+            println!("{}", line);
+            true
+        }
+        LogSink::Stderr => {
+            eprintln!("{}", line);
+            true
+        }
+        LogSink::Failed => true,
+        LogSink::File(file) => write_file_line(file, line),
+    }
+}
+
+fn emit_line(sink: &mut LogSink, line: &str) {
+    if !try_emit(sink, line) {
+        *sink = LogSink::Failed;
+        eprintln!("finito: log write failed; disabling sink until reload");
+    }
+}
+
+impl Logs {
+    pub fn open(access_path: &str, error_path: &str, format: LogFormat) -> io::Result<Logs> {
+        let access = if access_path.len() == 0 {
+            None
+        } else if access_path == "-" {
+            Some(LogSink::Stdout)
+        } else {
+            let file = OpenOptions::new()
+                .append(true)
+                .create(true)
+                .open(access_path)?;
+            Some(LogSink::File(file))
+        };
+        let error = if error_path.len() == 0 || error_path == "-" {
+            LogSink::Stderr
+        } else {
+            let file = OpenOptions::new()
+                .append(true)
+                .create(true)
+                .open(error_path)?;
+            LogSink::File(file)
+        };
+        Ok(Logs {
+            access,
+            error,
+            format,
+            line: String::with_capacity(256),
+        })
+    }
+
+    pub fn write_access(
+        &mut self,
+        remote: &str,
+        unix_secs: u64,
+        method: &str,
+        target: &str,
+        http_10: bool,
+        status: u16,
+        body_bytes: u64,
+        referer: Option<&str>,
+        user_agent: Option<&str>,
+    ) {
+        if self.access.is_none() {
+            return;
+        }
+        self.line.clear();
+        push_sanitized(&mut self.line, remote);
+        self.line.push_str(" - - [");
+        let clf_date = format_clf_date(unix_secs);
+        self.line.push_str(clf_date.as_str());
+        self.line.push_str("] \"");
+        push_sanitized(&mut self.line, method);
+        self.line.push(' ');
+        push_sanitized(&mut self.line, target);
+        self.line.push_str(" HTTP/1.");
+        if http_10 {
+            self.line.push('0');
+        } else {
+            self.line.push('1');
+        }
+        self.line.push_str("\" ");
+        push_u64(&mut self.line, status as u64);
+        self.line.push(' ');
+        push_u64(&mut self.line, body_bytes);
+        match self.format {
+            LogFormat::Combined => {
+                self.line.push_str(" \"");
+                match referer {
+                    Some(value) => push_sanitized(&mut self.line, value),
+                    None => self.line.push('-'),
+                }
+                self.line.push_str("\" \"");
+                match user_agent {
+                    Some(value) => push_sanitized(&mut self.line, value),
+                    None => self.line.push('-'),
+                }
+                self.line.push('"');
+            }
+            LogFormat::Common => {}
+        }
+        match &mut self.access {
+            Some(sink) => emit_line(sink, self.line.as_str()),
+            None => {}
+        }
+    }
+
+    pub fn write_error(&mut self, unix_secs: u64, level: &str, message: &str) {
+        self.line.clear();
+        let stamp = format_iso8601_utc(unix_secs);
+        self.line.push_str(stamp.as_str());
+        self.line.push(' ');
+        push_sanitized(&mut self.line, level);
+        self.line.push(' ');
+        push_sanitized(&mut self.line, message);
+        emit_line(&mut self.error, self.line.as_str());
+    }
+}
